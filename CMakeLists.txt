@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LPF_Bulbul VERSION 0.1.0)
+project(LPF_Bulbul VERSION 0.2.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,11 +39,11 @@ juce_add_plugin(LPF_Bulbul
     FORMATS ${BULBUL_FORMATS}
     IS_SYNTH TRUE
     NEEDS_MIDI_INPUT TRUE
-    NEEDS_MIDI_OUTPUT FALSE
+    NEEDS_MIDI_OUTPUT TRUE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD FALSE
-    VST3_CATEGORIES Instrument Synth)
+    VST3_CATEGORIES Instrument Synth Generator)
 
 target_sources(LPF_Bulbul PRIVATE
     Source/PluginProcessor.cpp

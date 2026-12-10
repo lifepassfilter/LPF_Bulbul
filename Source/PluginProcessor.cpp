@@ -45,29 +45,34 @@ namespace
     auto mAttr()    { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + " m"; }); }
     auto degsAttr() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + juce::String::fromUTF8 ("\xc2\xb0/s"); }); }
     auto partialsAttr() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (v, v < 10 ? 1 : 0); }); }
-    auto leashAttr()
+    auto densAttr() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return densityText (v); }); }
+    auto relAttr()
     {
         return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
         {
-            const char* w = v < 0.05f ? "strict" : v < 0.3f ? "alive" : v < 0.6f ? "wandering" : v < 0.85f ? "wild" : "feral";
-            return juce::String (juce::roundToInt (v * 100.0f)) + " % (" + w + ")";
+            if (v >= kReleaseInfinite - 0.05f) return juce::String::fromUTF8 ("\xe2\x88\x9e (never fades)");
+            return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, v < 10.0f ? 2 : 1) + " s";
         });
     }
-    auto syrinxAttr()
+    auto bipolarPct() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return (v > 0.0005f ? "+" : "") + juce::String (juce::roundToInt (v * 100.0f)); }); }
+    auto staggerAttr()
     {
         return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int)
         {
-            const int r = v < 0.02f ? 0 : v < 0.25f ? 1 : v < 0.5f ? 2 : v < 0.75f ? 3 : 4;
-            return juce::String (juce::roundToInt (v * 100.0f)) + " % (" + regimeNames()[r].toLowerCase() + ")";
+            const int n = juce::roundToInt (v * 100.0f);
+            return n == 0 ? juce::String ("0 (together)") : (n > 0 ? "+" + juce::String (n) + " (high first)" : juce::String (n) + " (low first)");
         });
     }
+    auto centsAttr() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + " ct"; }); }
+    auto msAttr() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)) + " ms"; }); }
+    auto noteFAttr() { return juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::MidiMessage::getMidiNoteName (juce::roundToInt (v), true, true, 4); }); }
     auto noteAttr() { return juce::AudioParameterIntAttributes().withStringFromValueFunction ([] (int v, int) { return juce::MidiMessage::getMidiNoteName (v, true, true, 4); }); }
 
     // Parameters that do not belong to a sound: kept with the session only.
     const juce::StringArray& sessionOnlyIDs()
     {
-        static const juce::StringArray ids { "drone", "droneNote", "glide", "out", "padX", "padY", "bendRange", "lockSpace", "lockPitch",
-                                             "output", "frontCentre", "useCentre", "lfe", "root" };
+        static const juce::StringArray ids { "glide", "out", "padX", "padY", "lockSpace", "lockPitch", "midiOut", "midiChannel", "keysRoot",
+                                             "output", "frontCentre", "useCentre", "lfe" };
         return ids;
     }
     bool isLocationParam (const juce::String& id)     // "Lock space" keeps these
@@ -77,10 +82,11 @@ namespace
     }
     bool isPitchParam (const juce::String& id)        // "Lock pitch" keeps these
     {
-        static const juce::StringArray a { "transpose", "interval", "tuning", "snap", "stretch", "shift" };
+        static const juce::StringArray a { "root", "scale", "edo", "invert", "weightRoot", "low", "high" };
         return a.contains (id);
     }
 }
+
 
 //==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout BulbulProcessor::createLayout()
@@ -89,48 +95,55 @@ juce::AudioProcessorValueTreeState::ParameterLayout BulbulProcessor::createLayou
     auto add = [&p] (auto* x) { p.emplace_back (x); };
     const NR unit (0.0f, 1.0f, 0.001f);
 
-    // Play
-    add (new APB (pid ("drone"), "Drone", true));
-    add (new API (pid ("droneNote"), "Drone Note", 12, 108, 48, noteAttr()));
-    add (new API (pid ("voices"), "Voices", 1, kVoices, 4));
-    add (new APF (pid ("attack"), "Attack", skewed (0.002f, 20.0f, 0.5f, 0.001f), 0.05f, secAttr()));
-    add (new APF (pid ("release"), "Release", skewed (0.01f, 30.0f, 2.0f, 0.001f), 1.5f, secAttr()));
-    add (new APF (pid ("porta"), "Portamento", skewed (0.0f, 5.0f, 0.4f, 0.001f), 0.0f, secAttr()));
-    add (new APF (pid ("glide"), "Glide", skewed (0.0f, 30.0f, 3.0f, 0.001f), 0.3f, secAttr()));
-    add (new APF (pid ("padX"), "Pad X", NR (0.0f, 1.0f, 0.0001f), 1.0f, numAttr (2)));
-    add (new APF (pid ("padY"), "Pad Y", NR (0.0f, 1.0f, 0.0001f), 1.0f, numAttr (2)));
-    add (new APB (pid ("lockSpace"), "Lock Space", false));
-    add (new APB (pid ("lockPitch"), "Lock Pitch", false));
-    add (new API (pid ("bendRange"), "Bend Range", 0, 24, 2));
-    add (new APF (pid ("out"), "Out", NR (-60.0f, 6.0f, 0.1f), 0.0f, dbAttr()));
-
-    // Source
-    add (new APC (pid ("source"), "Source", sourceNames(), SrcSeries));
-    add (new APF (pid ("partials"), "Partials", skewed (1.0f, (float) kPartials, 24.0f, 0.01f), 32.0f, partialsAttr()));
-    add (new APF (pid ("tilt"), "Tilt", NR (-24.0f, 12.0f, 0.1f), -6.0f, dbOctAttr()));
-    add (new APF (pid ("oddEven"), "Odd / Even", NR (-1.0f, 1.0f, 0.001f), 0.0f, numAttr (2)));
-    add (new APF (pid ("stretch"), "Stretch", NR (-1.0f, 1.0f, 0.001f), 0.0f, numAttr (2)));
-    add (new APF (pid ("shift"), "Shift", symmetric (-1000.0f, 1000.0f, 0.4f, 0.1f), 0.0f, hzAttr()));
-    add (new APF (pid ("air"), "Air", unit, 0.0f, pctAttr()));
-    add (new APF (pid ("bloom"), "Bloom", skewed (0.0f, 10.0f, 1.0f, 0.001f), 0.0f, secAttr()));
-    add (new APC (pid ("keyMode"), "Keys", keyModeNames(), KeyTranspose));
-    add (new API (pid ("root"), "Sample Root", 0, 127, 60, noteAttr()));
-    add (new APF (pid ("position"), "Position", unit, 0.0f, pctAttr()));
-    add (new APF (pid ("scan"), "Scan", symmetric (-4.0f, 4.0f, 0.5f, 0.001f), 1.0f, xAttr()));
-    add (new APF (pid ("transpose"), "Transpose", NR (-24.0f, 24.0f, 0.01f), 0.0f, stAttr()));
-    add (new APF (pid ("regionWidth"), "Region Width", skewed (0.5f, 36.0f, 6.0f, 0.01f), 6.0f, stAttr()));
-
-    // Leash
-    add (new APF (pid ("leash"), "Leash", unit, 0.0f, leashAttr()));
-    add (new APF (pid ("drift"), "Drift", NR (0.0f, 2.0f, 0.001f), 1.0f, xAttr()));
-    add (new APF (pid ("leaps"), "Leaps", NR (0.0f, 2.0f, 0.001f), 1.0f, xAttr()));
-    add (new APF (pid ("flicker"), "Flicker", NR (0.0f, 2.0f, 0.001f), 1.0f, xAttr()));
-    add (new APF (pid ("wander"), "Wander", NR (0.0f, 2.0f, 0.001f), 1.0f, xAttr()));
+    // Trigger
+    add (new APC (pid ("clock"), "Clock", clockNames(), ClockSync));
+    add (new APF (pid ("density"), "Density", skewed (0.001f, 30.0f, 0.5f, 0.0f), 0.5f, densAttr()));
+    add (new APC (pid ("grid"), "Grid", gridNames(), 1));
+    add (new API (pid ("voices"), "Voices", 1, kMaxVoices, 6));
+    add (new APF (pid ("stealFade"), "Steal Fade", skewed (0.02f, 30.0f, 2.0f, 0.001f), 2.0f, secAttr()));
+    add (new APB (pid ("startNote"), "Start With A Note", true));
+    add (new APF (pid ("lock"), "Lock", unit, 0.0f, pctAttr()));
+    add (new APC (pid ("steps"), "Lock Steps", stepsNames(), 1));
     add (new API (pid ("seed"), "Seed", 1, 9999, 1));
-    add (new APC (pid ("tuning"), "Tuning", tuningNames(), TuneFree));
-    add (new APF (pid ("snap"), "Snap", unit, 1.0f, pctAttr()));
+    add (new APB (pid ("midiOut"), "MIDI Out", true));
+    add (new API (pid ("midiChannel"), "MIDI Channel", 1, 16, 1));
+    add (new APB (pid ("keysRoot"), "Keys Set The Root", true));
 
-    // Lenses
+    // Density over time
+    add (new APC (pid ("shape"), "Density Shape", shapeNames(), ShapeSteady));
+    add (new APF (pid ("cycle"), "Cycle", skewed (1.0f, 256.0f, 16.0f, 1.0f), 16.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (juce::roundToInt (v)) + " bars"; })));
+    add (new APF (pid ("amount"), "Curve Amount", unit, 0.85f, pctAttr()));
+    add (new APF (pid ("burst"), "Bursts", unit, 0.0f, pctAttr()));
+    add (new APF (pid ("turns"), "Take Turns", unit, 0.0f, pctAttr()));
+    add (new APF (pid ("stagger"), "Stagger", NR (-1.0f, 1.0f, 0.01f), 0.0f, staggerAttr()));
+    add (new APB (pid ("densNotes"), "Curve Shapes Notes", true));
+    add (new APB (pid ("densPartials"), "Curve Shapes Partials", true));
+
+    // Pitch
+    add (new APC (pid ("root"), "Root", rootNames(), 2));
+    add (new APC (pid ("scale"), "Scale", scaleChoiceNames(), defaultScaleIndex()));
+    add (new API (pid ("edo"), "EDO", 5, 72, 19));
+    add (new APB (pid ("invert"), "Invert Scale", false));
+    add (new APB (pid ("weightRoot"), "Weight Root And Fifth", true));
+    add (new APF (pid ("low"), "Low", NR (12.0f, 120.0f, 1.0f), 50.0f, noteFAttr()));
+    add (new APF (pid ("high"), "High", NR (12.0f, 120.0f, 1.0f), 81.0f, noteFAttr()));
+    add (new APF (pid ("leap"), "Leap", NR (0.0f, 24.0f, 1.0f), 0.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 0.5f ? juce::String ("anywhere") : "up to " + juce::String (juce::roundToInt (v)) + " steps"; })));
+    add (new APF (pid ("octaves"), "Octaves", NR (0.0f, 3.0f, 1.0f), 0.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 0.5f ? juce::String ("none") : juce::String::fromUTF8 ("\xc2\xb1") + juce::String (juce::roundToInt (v)); })));
+    add (new APF (pid ("detune"), "Detune", NR (0.0f, 100.0f, 0.1f), 0.0f, centsAttr()));
+    add (new APF (pid ("glideMs"), "Pitch Glide", skewed (0.0f, 4000.0f, 300.0f, 1.0f), 0.0f, msAttr()));
+
+    // Spectrum
+    add (new APF (pid ("partials"), "Partials", skewed (1.0f, (float) kPartials, 16.0f, 1.0f), 16.0f, numAttr (0)));
+    add (new APF (pid ("tilt"), "Tilt", NR (-24.0f, 12.0f, 0.1f), -6.0f, dbOctAttr()));
+    add (new APF (pid ("stretch"), "Stretch", NR (-1.0f, 1.0f, 0.001f), 0.0f, numAttr (2)));
+    add (new APF (pid ("oddEven"), "Odd / Even", NR (-1.0f, 1.0f, 0.001f), 0.0f, numAttr (2)));
+    add (new APF (pid ("air"), "Air", unit, 0.0f, pctAttr()));
+    add (new APF (pid ("tune"), "Tune", unit, 0.0f, pctAttr()));
+    add (new APF (pid ("shimmer"), "Shimmer", unit, 0.0f, pctAttr()));
+    add (new APF (pid ("vary"), "Vary", unit, 0.3f, pctAttr()));
     add (new APF (pid ("mirror"), "Mirror", unit, 0.0f, pctAttr()));
     add (new APF (pid ("pivot"), "Pivot", skewed (40.0f, 8000.0f, 800.0f, 0.1f), 800.0f, hzAttr()));
     add (new APF (pid ("fold"), "Fold", skewed (200.0f, 20000.0f, 3000.0f, 1.0f), 20000.0f,
@@ -141,26 +154,17 @@ juce::AudioProcessorValueTreeState::ParameterLayout BulbulProcessor::createLayou
     add (new APC (pid ("lifeRule"), "Life Rule", lifeRuleNames(), 2));
     add (new APF (pid ("lifeRate"), "Life Rate", skewed (0.1f, 40.0f, 4.0f, 0.01f), 4.0f, hzAttr()));
 
-    // Song
-    add (new APF (pid ("song"), "Song", unit, 0.0f, pctAttr()));
-    add (new APC (pid ("songStyle"), "Song Style", songStyleNames(), StyleMixed));
-    add (new APF (pid ("songRate"), "Song Rate", skewed (0.25f, 4.0f, 1.0f, 0.001f), 1.0f, xAttr()));
-    add (new APF (pid ("songRange"), "Song Range", NR (0.0f, 24.0f, 0.1f), 7.0f, stAttr()));
-    add (new APF (pid ("chorus"), "Chorus", unit, 0.0f, pctAttr()));
-    add (new APB (pid ("songSync"), "Song Sync", false));
-
-    // Syrinx
-    add (new APF (pid ("syrinx"), "Syrinx", unit, 0.0f, syrinxAttr()));
-    add (new APF (pid ("interval"), "Interval", NR (-24.0f, 24.0f, 0.01f), 7.0f, stAttr()));
-
-    // Niches
-    add (new APC (pid ("nicheMode"), "Niche Mode", nicheModeNames(), NicheOff));
-    add (new APF (pid ("niche"), "Niche", unit, 0.7f, pctAttr()));
-    add (new APF (pid ("nicheSens"), "Niche Sensitivity", unit, 0.5f, pctAttr()));
+    // Envelope
+    add (new APF (pid ("attack"), "Attack", skewed (0.002f, 30.0f, 0.6f, 0.001f), 0.5f, secAttr()));
+    add (new APF (pid ("decay"), "Decay", skewed (0.01f, 30.0f, 1.0f, 0.001f), 0.8f, secAttr()));
+    add (new APF (pid ("sustain"), "Sustain", unit, 0.6f, pctAttr()));
+    add (new APF (pid ("hold"), "Hold", skewed (0.02f, 120.0f, 2.0f, 0.001f), 1.5f, secAttr()));
+    add (new APF (pid ("release"), "Release", skewed (0.01f, kReleaseInfinite, 4.0f, 0.001f), 3.0f, relAttr()));
+    add (new APF (pid ("envVary"), "Envelope Vary", unit, 0.2f, pctAttr()));
 
     // Space
     add (new APC (pid ("placeBy"), "Place By", placeByNames(), PlaceFrequency));
-    add (new APF (pid ("spread"), "Spread", unit, 0.7f, pctAttr()));
+    add (new APF (pid ("spread"), "Spread", unit, 0.8f, pctAttr()));
     add (new APC (pid ("height"), "Height", heightNames(), HFlat));
     add (new APF (pid ("swarm"), "Swarm", unit, 0.0f, pctAttr()));
     add (new APF (pid ("orbit"), "Orbit", symmetric (-720.0f, 720.0f, 0.4f, 0.1f), 0.0f, degsAttr()));
@@ -174,8 +178,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout BulbulProcessor::createLayou
     add (new APB (pid ("useCentre"), "Use Centre Speaker", true));
     add (new APB (pid ("lfe"), "Feed The LFE", false));
 
+    // Play / session
+    add (new APF (pid ("glide"), "Glide", skewed (0.0f, 30.0f, 3.0f, 0.001f), 0.3f, secAttr()));
+    add (new APF (pid ("padX"), "Pad X", NR (0.0f, 1.0f, 0.0001f), 1.0f, numAttr (2)));
+    add (new APF (pid ("padY"), "Pad Y", NR (0.0f, 1.0f, 0.0001f), 1.0f, numAttr (2)));
+    add (new APB (pid ("lockSpace"), "Lock Space", false));
+    add (new APB (pid ("lockPitch"), "Lock Pitch", false));
+    add (new APF (pid ("out"), "Out", NR (-60.0f, 6.0f, 0.1f), 0.0f, dbAttr()));
+
     // LFOs
-    static const int defDest[] = { DLeash, DSyrinx, DOrbit, DTilt };
+    static const int defDest[] = { DDensity, DTilt, DOrbit, DShimmer };
     for (int i = 1; i <= kLfos; ++i)
     {
         const juce::String id = "l" + juce::String (i) + "_";
@@ -183,15 +195,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout BulbulProcessor::createLayou
         add (new APB (pid (id + "on"), n + "On", false));
         add (new APC (pid (id + "shape"), n + "Shape", lfoShapeNames(), 0));
         add (new APC (pid (id + "dest"), n + "Destination", lfoDestNames(), defDest[i - 1]));
-        add (new APF (pid (id + "rate"), n + "Rate", skewed (0.01f, 40.0f, 1.0f, 0.001f), 0.2f, hzAttr()));
+        add (new APF (pid (id + "rate"), n + "Rate", skewed (0.001f, 40.0f, 0.5f, 0.0f), 0.05f, hzAttr()));
         add (new APF (pid (id + "depth"), n + "Depth", NR (-1.0f, 1.0f, 0.001f), 0.3f, bipctAttr()));
     }
     return { p.begin(), p.end() };
 }
 
-// VST3 cannot describe a bus of "N discrete channels", so a host such as Reaper falls back to
-// stereo. An Ambisonics bus of the same size (or the next size up) is describable and gives the
-// host plain channels 1..N, in order. AU and the standalone app keep plain discrete channels.
 static juce::AudioChannelSet defaultOutputBus (int channels)
 {
     if (juce::PluginHostType::getPluginLoadedAs() == juce::AudioProcessor::wrapperType_VST3)
@@ -203,14 +212,10 @@ static juce::AudioChannelSet defaultOutputBus (int channels)
 
 //==============================================================================
 BulbulProcessor::BulbulProcessor()
-    : AudioProcessor (BusesProperties()
-                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", defaultOutputBus (kMaxOut), true)),
+    : AudioProcessor (BusesProperties().withOutput ("Output", defaultOutputBus (kMaxOut), true)),
       apvts (*this, nullptr, "BULBUL", createLayout())
 {
-    formatManager.registerBasicFormats();
     for (auto& c : ccMap) c.store (-1);
-
     for (auto* prm : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
         {
@@ -227,7 +232,7 @@ BulbulProcessor::BulbulProcessor()
 
     for (int c = 0; c < 4; ++c) { cornerNames[(size_t) c] = {}; cornerStored[(size_t) c] = false; }
 
-    chooseFactory (juce::jmax (0, findFactory ("Dawn Organ")));
+    chooseFactory (juce::jmax (0, findFactory ("Morning Glass")));
     previousSound.clear(); previousName.clear();
     lastPadX = getParam ("padX"); lastPadY = getParam ("padY");
     lastBlend.clear();
@@ -251,10 +256,7 @@ int BulbulProcessor::findFactory (const juce::String& name) const
 bool BulbulProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto out = layouts.getMainOutputChannelSet();
-    const auto in  = layouts.getMainInputChannelSet();
     if (out.isDisabled() || out.size() > 25) return false;
-    if (! in.isDisabled() && in.size() > 2) return false;
-    // VST3: keep the full-width output bus (see defaultOutputBus).
     if (wrapperType == wrapperType_VST3 && out != defaultOutputBus (kMaxOut)) return false;
     return true;
 }
@@ -276,18 +278,13 @@ void BulbulProcessor::readParams (Params& p)
     auto i = [&f] (const char* id) { return (int) std::lround (f (id)); };
 
     auto& g = p.g;
-    g.partials = f ("partials"); g.tilt = f ("tilt"); g.oddEven = f ("oddEven"); g.stretch = f ("stretch");
-    g.shift = f ("shift"); g.air = f ("air"); g.bloom = f ("bloom");
-    g.position = f ("position"); g.scan = f ("scan"); g.transpose = f ("transpose"); g.regionWidth = f ("regionWidth");
-    g.leash = f ("leash"); g.drift = f ("drift"); g.leaps = f ("leaps"); g.flicker = f ("flicker"); g.wander = f ("wander");
-    g.snap = f ("snap");
+    g.density = f ("density"); g.burst = f ("burst"); g.turns = f ("turns"); g.stagger = f ("stagger"); g.amount = f ("amount"); g.lock = f ("lock");
+    g.low = f ("low"); g.high = f ("high"); g.leap = f ("leap"); g.octaves = f ("octaves"); g.detune = f ("detune"); g.glideMs = f ("glideMs");
+    g.partials = f ("partials"); g.tilt = f ("tilt"); g.stretch = f ("stretch"); g.oddEven = f ("oddEven"); g.air = f ("air");
+    g.tune = f ("tune"); g.shimmer = f ("shimmer"); g.vary = f ("vary");
     g.mirror = f ("mirror"); g.pivot = f ("pivot"); g.fold = f ("fold"); g.shuffle = f ("shuffle"); g.crush = f ("crush");
     g.life = f ("life"); g.lifeRate = f ("lifeRate");
-    g.song = f ("song"); g.songRate = f ("songRate"); g.songRange = f ("songRange"); g.chorus = f ("chorus");
-    g.syrinx = f ("syrinx"); g.interval = f ("interval");
-    g.niche = f ("niche"); g.nicheSens = f ("nicheSens");
-    g.spread = f ("spread"); g.swarm = f ("swarm"); g.orbit = f ("orbit"); g.roomSize = f ("roomSize");
-    g.doppler = f ("doppler"); g.scatter = f ("scatter");
+    g.spread = f ("spread"); g.swarm = f ("swarm"); g.orbit = f ("orbit"); g.roomSize = f ("roomSize"); g.doppler = f ("doppler"); g.scatter = f ("scatter");
 
     static const char* on[]    = { "l1_on", "l2_on", "l3_on", "l4_on" };
     static const char* shape[] = { "l1_shape", "l2_shape", "l3_shape", "l4_shape" };
@@ -300,25 +297,30 @@ void BulbulProcessor::readParams (Params& p)
         g.lfoRate[l] = f (rate[l]); g.lfoDepth[l] = f (depth[l]);
     }
 
-    p.source = i ("source"); p.keyMode = i ("keyMode"); p.tuning = i ("tuning"); p.lifeRule = i ("lifeRule");
-    p.songStyle = i ("songStyle"); p.nicheMode = i ("nicheMode"); p.placeBy = i ("placeBy"); p.height = i ("height");
-    p.output = i ("output"); p.voices = i ("voices"); p.seed = i ("seed");
-    p.droneNote = i ("droneNote"); p.root = i ("root"); p.bendRange = i ("bendRange");
-    p.drone = b ("drone"); p.songSync = b ("songSync"); p.orbitByPitch = b ("orbitByPitch"); p.dopplerWild = b ("dopplerWild");
-    p.frontCentre = b ("frontCentre"); p.useCentre = b ("useCentre"); p.lfe = b ("lfe");
-    p.attack = f ("attack"); p.release = f ("release"); p.glide = f ("glide"); p.porta = f ("porta"); p.outDb = f ("out");
+    p.clock = i ("clock"); p.grid = i ("grid"); p.steps = i ("steps"); p.shape = i ("shape"); p.root = i ("root"); p.scale = i ("scale");
+    p.edo = i ("edo"); p.voices = i ("voices"); p.seed = i ("seed"); p.lifeRule = i ("lifeRule"); p.placeBy = i ("placeBy");
+    p.height = i ("height"); p.output = i ("output"); p.midiChannel = juce::jlimit (1, 16, i ("midiChannel"));
+    p.cycleBars = f ("cycle"); p.attack = f ("attack"); p.decay = f ("decay"); p.sustain = f ("sustain"); p.hold = f ("hold");
+    p.release = f ("release"); p.envVary = f ("envVary"); p.stealFade = f ("stealFade"); p.outDb = f ("out"); p.glide = f ("glide");
+    p.startNote = b ("startNote"); p.invert = b ("invert"); p.weightRoot = b ("weightRoot"); p.densNotes = b ("densNotes");
+    p.densPartials = b ("densPartials"); p.midiOut = b ("midiOut"); p.keysRoot = b ("keysRoot");
+    p.orbitByPitch = b ("orbitByPitch"); p.dopplerWild = b ("dopplerWild"); p.frontCentre = b ("frontCentre"); p.useCentre = b ("useCentre"); p.lfe = b ("lfe");
 
-    p.bpm = 120.0;
-    if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-            if (auto bpm = pos->getBpm()) p.bpm = *bpm;
+    p.bpm = 120.0; p.ppq = 0.0; p.playing = true; p.hasHostClock = false;
+    if (! forceFreeClock)
+        if (auto* ph = getPlayHead())
+            if (auto pos = ph->getPosition())
+            {
+                if (auto bpm = pos->getBpm()) p.bpm = *bpm;
+                if (auto ppq = pos->getPpqPosition()) { p.ppq = *ppq; p.hasHostClock = true; }
+                p.playing = pos->getIsPlaying();
+                if (! p.hasHostClock) p.playing = true;
+            }
 }
 
 void BulbulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
 {
     juce::ScopedNoDenormals noDenormals;
-
-    // MIDI learn / CC mapping (CC 1 also feeds the Leash inside the engine)
     for (const auto meta : midi)
     {
         const auto msg = meta.getMessage();
@@ -337,9 +339,10 @@ void BulbulProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
             if (scope.blockSize1 > 0) ccQueue[(size_t) scope.startIndex1] = { target, msg.getControllerValue() / 127.0f };
         }
     }
-
     readParams (params);
-    engine.process (buffer, getTotalNumInputChannels(), midi, params);
+    midiOut.clear();
+    engine.process (buffer, midi, midiOut, params);
+    midi.swapWith (midiOut);
 }
 
 //==============================================================================
@@ -381,6 +384,7 @@ void BulbulProcessor::applySound (const Sound& s, bool respectLocks, bool asPadB
 
 void BulbulProcessor::chooseSound (const Sound& s, const juce::String& name, int factoryIndex)
 {
+    engine.restartRequest.store (true);
     currentUserBank = currentUserCell = -1;
     previousSound = { captureSound() };
     previousName = { currentName };
@@ -603,15 +607,13 @@ void BulbulProcessor::mutate()
 juce::String BulbulProcessor::describeNow() const
 {
     juce::String s;
-    const int src = (int) getParam ("source");
-    s << sourceNames()[src];
-    if (src == SrcSample) s << (engine.hasSample.load() ? " (" + sampleName + ")" : " (no sample loaded)");
-    s << ", " << engine.viewActive.load() << " partials sounding";
-    const float L = engine.viewLeash.load();
-    s << ". Leash " << juce::roundToInt (L * 100.0f) << " %";
-    if (getParam ("syrinx") > 0.0f) s << ". Syrinx: " << regimeNames()[engine.viewRegime.load()].toLowerCase();
-    if (getParam ("song") > 0.0f) s << ". Song " << (engine.viewSinging.load() ? "singing" : "resting");
-    if ((int) getParam ("nicheMode") != NicheOff) s << ". Niches: " << nicheModeNames()[(int) getParam ("nicheMode")].toLowerCase();
+    const int sc = juce::jlimit (0, (int) scales().size() - 1, (int) getParam ("scale"));
+    s << rootNames()[(int) getParam ("root")] << " " << scales()[(size_t) sc].name;
+    s << ". " << ((int) getParam ("clock") == ClockSync ? "Synced, " : "Free, ") << densityText (engine.viewRate.load());
+    if (! engine.viewRunning.load()) s << " (waiting for the transport)";
+    s << ". " << engine.viewVoices.load() << " voices, " << engine.viewActive.load() << " partials sounding";
+    if (getParam ("lock") > 0.0f) s << ". Lock " << juce::roundToInt (getParam ("lock") * 100.0f) << " %";
+    if ((int) getParam ("shape") != ShapeSteady) s << ". " << shapeNames()[(int) getParam ("shape")] << " at " << juce::roundToInt (engine.viewCycle.load() * 100.0f) << " % of its cycle";
     return s;
 }
 
@@ -671,58 +673,11 @@ juce::String BulbulProcessor::midiLearnInfo (const juce::String& id) const
 }
 
 //==============================================================================
-// Sample: read, analysed into partial tracks, handed to the engine
-//==============================================================================
-bool BulbulProcessor::loadSample (const juce::File& file)
-{
-    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (file));
-    if (reader == nullptr || reader->lengthInSamples < 64) return false;
-    const auto maxLen = (juce::int64) (300.0 * reader->sampleRate);     // up to 5 minutes
-    const int len = (int) juce::jmin (reader->lengthInSamples, maxLen);
-    juce::AudioBuffer<float> data ((int) juce::jlimit (1u, 2u, reader->numChannels), len);
-    reader->read (&data, 0, len, 0, true, data.getNumChannels() > 1);
-    modelReady (analyse (data, reader->sampleRate), file.getFileName(), file.getFullPathName());
-    return true;
-}
-
-bool BulbulProcessor::loadSampleBuffer (const juce::AudioBuffer<float>& data, double rate, const juce::String& name)
-{
-    if (data.getNumSamples() < 64) return false;
-    modelReady (analyse (data, rate), name, {});
-    return true;
-}
-
-void BulbulProcessor::modelReady (std::unique_ptr<SpectralModel> m, const juce::String& name, const juce::String& path)
-{
-    // display strip: energy and brightness per column
-    const int cols = 512;
-    overviewEnergy.assign ((size_t) cols, 0.0f);
-    overviewCentroid.assign ((size_t) cols, 0.0f);
-    for (int c = 0; c < cols; ++c)
-    {
-        const int f0 = c * m->frames / cols, f1 = juce::jmax (f0 + 1, (c + 1) * m->frames / cols);
-        float e = 0.0f, ce = 0.0f; int n = 0;
-        for (int f = f0; f < juce::jmin (f1, m->frames); ++f) { e = juce::jmax (e, m->energy[(size_t) f]); ce += m->centroid[(size_t) f]; ++n; }
-        overviewEnergy[(size_t) c] = e;
-        overviewCentroid[(size_t) c] = n > 0 ? ce / (float) n : 0.0f;
-    }
-    sampleSeconds = m->seconds;
-    const int rootNote = juce::jlimit (0, 127, juce::roundToInt (69.0f + 12.0f * std::log2 (juce::jmax (8.0f, m->rootHz) / 440.0f)));
-    engine.setModel (std::move (m));
-    setParam ("root", (float) rootNote, false);
-    sampleName = name;
-    samplePath = path;
-    apvts.state.setProperty ("samplePath", samplePath, nullptr);
-    if (onSoundChanged) onSoundChanged();
-}
-
-//==============================================================================
 // State
 //==============================================================================
 void BulbulProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     auto state = apvts.copyState();
-    state.setProperty ("samplePath", samplePath, nullptr);
     state.setProperty ("soundName", currentName, nullptr);
     state.setProperty ("soundIndex", currentFactory, nullptr);
     juce::Array<juce::var> cs;
@@ -786,13 +741,6 @@ void BulbulProcessor::setStateInformation (const void* data, int size)
     if (anyCornerStored()) lastBlend = blendCorners (lastPadX, lastPadY); else lastBlend.clear();
     padDirty = false;
 
-    const juce::File f (state.getProperty ("samplePath").toString());
-    if (f.existsAsFile())
-    {
-        const float savedRoot = getParam ("root");      // the session's root wins over the guess
-        loadSample (f);
-        setParam ("root", savedRoot, false);
-    }
     if (onSoundChanged) onSoundChanged();
 }
 

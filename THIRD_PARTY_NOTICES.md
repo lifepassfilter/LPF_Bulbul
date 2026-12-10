@@ -15,8 +15,7 @@ Bulbul includes the following third-party software. Their licence texts are in t
 
 ## Inspirations
 
-Bulbul is an original spectral instrument. Ideas it draws on, all reimplemented from scratch:
-additive resynthesis by partial tracking (McAulay-Quatieri style), timbre spatialisation
-(Robert Normandeau), the acoustic niche hypothesis (Bernie Krause), the non-linear phenomena
-of animal voices (subharmonics, biphonation, deterministic chaos), and elementary cellular
-automata (Stephen Wolfram). No code, sound or picture from another product is included.
+Bulbul is an original spectral generator. Ideas it draws on, all reimplemented from scratch:
+additive synthesis, timbre spatialisation (Robert Normandeau), the dawn chorus of birds, shift-register
+loops of the "Turing machine" kind (Lock), and elementary cellular automata (Stephen Wolfram).
+Scales are public musical knowledge. No code, sound or picture from another product is included.

@@ -454,7 +454,7 @@ void Section::paint (juce::Graphics& g)
         g.setFont (displayFont (*this, 14.0f));
         g.drawText (note, juce::Rectangle<float> (r.getRight() - 120.0f, 8.0f, 106.0f, 20.0f), juce::Justification::centredRight);
     }
-    else if (t.decor) drawChevrons (g, { r.getRight() - 52.0f, 12.0f, 40.0f, 12.0f }, 3, t.dim);
+    // (no chevrons: Bulbul keeps the sections quiet)
 }
 
 void Section::resized()
@@ -492,6 +492,11 @@ namespace
     juce::Colour streamColour (const Theme& t, int k)
     {
         if (! t.decor || t.value.getSaturation() < 0.05f) return t.value;   // high contrast / monochrome
+        if (t.value == juce::Colour (0xff7f9cf0))                            // black bulbul: the sheen of its feathers
+        {
+            static const juce::uint32 sheen[] = { 0xff7f9cf0, 0xff6aaed8, 0xff5fb8aa, 0xff7fbf9a, 0xffa88ae8, 0xffc08ad8 };
+            return juce::Colour (sheen[(size_t) (((k % 6) + 6) % 6)]);
+        }
         const float h = t.value.getHue();
         return juce::Colour::fromHSV (std::fmod (h + 0.085f * (float) k, 1.0f), juce::jmin (0.85f, t.value.getSaturation()),
                                       t.light ? 0.62f : 0.98f, 1.0f);
@@ -676,17 +681,17 @@ void XYPad::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-// Spectrum view
+// Field view
 //==============================================================================
-SpectrumView::SpectrumView (BulbulProcessor& p) : proc (p)
+FieldView::FieldView (BulbulProcessor& p) : proc (p)
 {
-    setTitle ("Spectrum");
-    setDescription (describe ("spectrum"));
+    setTitle ("Field");
+    setDescription (describe ("field"));
     setAccessible (true);
     startTimerHz (30);
 }
 
-void SpectrumView::timerCallback()
+void FieldView::timerCallback()
 {
     static int tick = 0;
     ++tick;
@@ -696,37 +701,22 @@ void SpectrumView::timerCallback()
     repaint();
 }
 
-juce::Rectangle<float> SpectrumView::stripArea() const
+float FieldView::yFor (float hz, juce::Rectangle<float> r) const
 {
-    return getLocalBounds().toFloat().reduced (10.0f, 0.0f).withTrimmedTop (34.0f).withHeight (26.0f);
+    const float u = std::log (juce::jlimit (30.0f, 12000.0f, hz) / 30.0f) / std::log (12000.0f / 30.0f);
+    return r.getBottom() - u * r.getHeight();
 }
 
-float SpectrumView::xFor (float hz, juce::Rectangle<float> r) const
+void FieldView::mouseEnter (const juce::MouseEvent&)
 {
-    const float u = std::log (juce::jlimit (25.0f, 18000.0f, hz) / 25.0f) / std::log (18000.0f / 25.0f);
-    return r.getX() + u * r.getWidth();
+    if (auto* c = findParentComponentOfClass<Content>()) c->showHint ("Field", describe ("field"));
 }
 
-void SpectrumView::mouseEnter (const juce::MouseEvent&)
-{
-    if (auto* c = findParentComponentOfClass<Content>()) c->showHint ("Spectrum", describe ("spectrum"));
-}
-
-void SpectrumView::mouseDown (const juce::MouseEvent& e) { mouseDrag (e); }
-void SpectrumView::mouseDrag (const juce::MouseEvent& e)
-{
-    // drag on the sample strip: move the reading point
-    const auto s = stripArea();
-    if ((int) proc.getParam ("source") != bulbul::SrcSample || ! proc.engine.hasSample.load()) return;
-    if (e.mouseDownPosition.y < s.getY() - 4 || e.mouseDownPosition.y > s.getBottom() + 4) return;
-    proc.setParam ("position", juce::jlimit (0.0f, 1.0f, (e.position.x - s.getX()) / s.getWidth()));
-}
-
-void SpectrumView::paint (juce::Graphics& g)
+void FieldView::paint (juce::Graphics& g)
 {
     const auto& t = themeOf (*this);
     auto r = getLocalBounds().toFloat();
-    const auto frame = chamfer (r.reduced (0.5f), 14.0f);
+    const auto frame = chamfer (r.reduced (0.5f), 16.0f);
     g.setColour (t.panel);
     g.fillPath (frame);
     g.setColour (t.line);
@@ -734,107 +724,118 @@ void SpectrumView::paint (juce::Graphics& g)
 
     g.setColour (t.text);
     g.setFont (displayFont (*this, 16.0f));
-    g.drawText ("SPECTRUM", juce::Rectangle<float> (14.0f, 6.0f, 140.0f, 22.0f), juce::Justification::centredLeft);
-
-    // readout: leash, syrinx, song, partials
+    g.drawText ("FIELD", juce::Rectangle<float> (16.0f, 8.0f, 120.0f, 22.0f), juce::Justification::centredLeft);
     {
         juce::String s;
-        const float L = proc.engine.viewLeash.load();
-        s << "LEASH " << juce::roundToInt (L * 100.0f) << " %";
-        if (proc.getParam ("syrinx") > 0.0f || proc.engine.viewSyrinx.load() > 0.0f) s << "   SYRINX " << bulbul::regimeNames()[proc.engine.viewRegime.load()].toUpperCase();
-        if (proc.getParam ("song") > 0.0f) s << "   SONG " << (proc.engine.viewSinging.load() ? "SINGING" : "RESTING");
-        s << "   " << proc.engine.viewActive.load() << " PARTIALS";
+        s << "now " << bulbul::densityText (proc.engine.viewRate.load()) << "   " << proc.engine.viewVoices.load() << " voices   "
+          << proc.engine.viewActive.load() << " partials";
+        if (! proc.engine.viewRunning.load()) s << "   WAITING FOR THE TRANSPORT";
         g.setColour (t.dim);
         g.setFont (bodyFont (*this, 12.0f, true));
-        g.drawText (s, juce::Rectangle<float> (150.0f, 6.0f, r.getWidth() - 164.0f, 22.0f), juce::Justification::centredRight);
+        g.drawText (s, juce::Rectangle<float> (120.0f, 8.0f, r.getWidth() - 136.0f, 22.0f), juce::Justification::centredRight);
     }
 
-    const bool sampleMode = (int) proc.getParam ("source") == bulbul::SrcSample;
-    auto plot = r.reduced (10.0f).withTrimmedTop (26.0f);
+    auto area = r.reduced (12.0f).withTrimmedTop (26.0f);
+    auto strip = area.removeFromBottom (58.0f);
+    area.removeFromBottom (8.0f);
+    const auto plot = area;
+    g.setColour (t.bg);
+    g.fillRoundedRectangle (plot, 10.0f);
 
-    // sample strip
-    if (sampleMode)
-    {
-        const auto s = stripArea();
-        plot = plot.withTrimmedTop (s.getHeight() + 10.0f);
-        g.setColour (t.panel2);
-        g.fillRect (s);
-        const auto& e = proc.overviewEnergy;
-        const auto& c = proc.overviewCentroid;
-        if (proc.engine.hasSample.load() && ! e.empty())
-        {
-            const int n = (int) e.size();
-            for (int i = 0; i < n; ++i)
-            {
-                const float x = s.getX() + s.getWidth() * (float) i / (float) n;
-                const float h = juce::jlimit (0.0f, 1.0f, std::sqrt (e[(size_t) i])) * s.getHeight();
-                const float bright = juce::jlimit (0.0f, 1.0f, std::log (juce::jmax (100.0f, c[(size_t) i]) / 100.0f) / std::log (60.0f));
-                g.setColour (t.mod.interpolatedWith (t.value, bright).withAlpha (0.85f));
-                g.fillRect (x, s.getCentreY() - h * 0.5f, juce::jmax (1.0f, s.getWidth() / (float) n), h);
-            }
-            const float px = s.getX() + s.getWidth() * proc.engine.viewPlayhead.load();
-            g.setColour (t.text);
-            g.fillRect (px - 1.0f, s.getY() - 3.0f, 2.0f, s.getHeight() + 6.0f);
-            g.setFont (bodyFont (*this, 11.0f));
-            g.setColour (t.dim);
-            g.drawText (proc.sampleName, s.reduced (4.0f, 0.0f), juce::Justification::centredLeft);
-        }
-        else
-        {
-            g.setColour (t.dim);
-            g.setFont (bodyFont (*this, 12.0f));
-            g.drawText ("No sample: drop a sound on the window, or LOAD SAMPLE", s, juce::Justification::centred);
-        }
-    }
-
-    g.setColour (t.panel2);
-    g.fillRect (plot);
-
-    // habitat (Niches)
-    if ((int) proc.getParam ("nicheMode") != bulbul::NicheOff)
-        for (int b = 0; b < bulbul::kBands; ++b)
-        {
-            const float o = proc.engine.viewHabitat[(size_t) b].load();
-            if (o <= 0.01f) continue;
-            const float x0 = xFor (bulbul::bandLowHz (b), plot), x1 = xFor (bulbul::bandLowHz (b + 1), plot);
-            g.setColour (t.mod.withAlpha (0.12f + 0.35f * o));
-            g.fillRect (x0, plot.getBottom() - o * plot.getHeight(), x1 - x0, o * plot.getHeight());
-        }
-
-    // grid
+    // range of the generated pitches
+    const float lo = proc.engine.viewLow.load(), hi = proc.engine.viewHigh.load();
+    g.setColour (t.value.withAlpha (0.06f));
+    g.fillRect (juce::Rectangle<float>::leftTopRightBottom (plot.getX(), yFor (hi, plot), plot.getRight(), yFor (lo, plot)));
     g.setFont (bodyFont (*this, 10.5f));
-    for (float hz : { 50.0f, 100.0f, 200.0f, 500.0f, 1000.0f, 2000.0f, 5000.0f, 10000.0f })
+    for (float hz : { 100.0f, 250.0f, 500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f })
     {
-        const float x = xFor (hz, plot);
-        g.setColour (t.line.withAlpha (0.6f));
-        g.drawVerticalLine ((int) x, plot.getY(), plot.getBottom());
+        const float y = yFor (hz, plot);
+        g.setColour (t.line.withAlpha (0.5f));
+        g.drawHorizontalLine ((int) y, plot.getX(), plot.getRight());
         g.setColour (t.dim);
-        g.drawText (hz >= 1000.0f ? juce::String ((int) (hz / 1000.0f)) + "k" : juce::String ((int) hz), juce::Rectangle<float> (x + 2.0f, plot.getBottom() - 14.0f, 30.0f, 12.0f), juce::Justification::left);
+        g.drawText (hz >= 1000.0f ? juce::String ((int) (hz / 1000.0f)) + "k" : juce::String ((int) hz), juce::Rectangle<float> (plot.getX() + 4.0f, y - 13.0f, 30.0f, 12.0f), juce::Justification::left);
     }
 
-    // partials
-    const float floorDb = -72.0f;
+    // time window follows the density: a few events across
+    const float now = proc.engine.viewTime.load();
+    const float rate = juce::jmax (1.0e-4f, proc.engine.viewRate.load());
+    const float want = juce::jlimit (8.0f, 180.0f, 14.0f / rate);
+    window += (want - window) * 0.02f;
+    const float nowX = plot.getRight() - 70.0f;
+    auto xFor = [&] (float time) { return nowX - (now - time) / window * (nowX - plot.getX()); };
+
+    g.saveState();
+    g.reduceClipRegion (plot.toNearestInt());
+    for (int k = 0; k < bulbul::kEventLog; ++k)
+    {
+        const auto& e = proc.engine.log[(size_t) k];
+        const float t0 = e.t0.load();
+        if (t0 < 0.0f || now - t0 > window * 1.2f + 60.0f) continue;
+        const float t1v = e.t1.load();
+        const float t1 = t1v < 0.0f ? now : t1v;
+        const float x0 = xFor (t0), x1 = juce::jmax (x0 + 3.0f, xFor (t1));
+        if (x1 < plot.getX()) continue;
+        const float hz = e.hz.load();
+        const auto c = streamColour (t, e.voice.load());
+        const int parts = juce::jlimit (1, 12, e.partials.load());
+        for (int h = parts; h >= 1; --h)
+        {
+            const float y = yFor (hz * (float) h, plot);
+            const float a = (h == 1 ? 0.85f : 0.45f / (float) h + 0.08f) * (t1v < 0.0f ? 1.0f : 0.55f);
+            g.setColour (c.withAlpha (a));
+            g.fillRoundedRectangle (x0, y - (h == 1 ? 2.5f : 1.0f), x1 - x0, h == 1 ? 5.0f : 2.0f, h == 1 ? 2.5f : 1.0f);
+        }
+    }
+    g.restoreState();
+
+    // now: the partials sounding
+    g.setColour (t.warn.withAlpha (0.85f));
+    g.fillRect (nowX - 1.0f, plot.getY(), 2.0f, plot.getHeight());
     for (int j = 0; j < bulbul::kPartials; ++j)
     {
         const int v = proc.engine.viewVoice[(size_t) j].load();
         if (v < 0) continue;
         const float f = proc.engine.viewFreq[(size_t) j].load(), a = proc.engine.viewAmp[(size_t) j].load();
-        const float db = juce::jlimit (floorDb, 0.0f, 20.0f * std::log10 (a * 2.5f + 1.0e-9f));
-        const float u = (db - floorDb) / -floorDb;
-        if (u <= 0.0f) continue;
-        const float x = xFor (f, plot), y = plot.getBottom() - u * plot.getHeight() * 0.92f;
-        const auto c = streamColour (t, v);
-        g.setColour (c.withAlpha (0.35f));
-        g.drawLine (x, plot.getBottom(), x, y, 1.0f);
-        g.setColour (c);
-        g.fillEllipse (x - 2.5f, y - 2.5f, 5.0f, 5.0f);
+        const float db = juce::jlimit (-72.0f, 0.0f, 20.0f * std::log10 (a * 3.0f + 1.0e-9f));
+        const float len = 6.0f + (db + 72.0f) / 72.0f * 54.0f;
+        const float y = yFor (f, plot);
+        g.setColour (streamColour (t, v).withAlpha (0.8f));
+        g.fillRoundedRectangle (nowX + 3.0f, y - 1.5f, len, 3.0f, 1.5f);
     }
+
+    // density over the cycle
+    g.setColour (t.bg);
+    g.fillRoundedRectangle (strip, 10.0f);
+    const int shape = (int) proc.getParam ("shape");
+    const float amount = proc.getParam ("amount");
+    juce::Path curve;
+    for (int i = 0; i <= 60; ++i)
+    {
+        const float u = (float) i / 60.0f;
+        const float v = 1.0f - amount + amount * bulbul::shapeValue (shape, u);
+        const float x = strip.getX() + 110.0f + u * (strip.getWidth() - 120.0f);
+        const float y = strip.getBottom() - 6.0f - v * (strip.getHeight() - 14.0f);
+        if (i == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+    }
+    g.setColour (t.mod);
+    g.strokePath (curve, juce::PathStrokeType (2.0f));
+    const float cx = strip.getX() + 110.0f + proc.engine.viewCycle.load() * (strip.getWidth() - 120.0f);
+    g.setColour (t.warn);
+    g.fillRect (cx - 1.0f, strip.getY() + 4.0f, 2.0f, strip.getHeight() - 8.0f);
+    g.setColour (t.text);
+    g.setFont (bodyFont (*this, 12.5f, true));
+    g.drawText ("Density", juce::Rectangle<float> (strip.getX() + 10.0f, strip.getY() + 6.0f, 96.0f, 18.0f), juce::Justification::centredLeft);
+    g.setColour (t.dim);
+    g.setFont (bodyFont (*this, 11.0f));
+    const float st = proc.getParam ("stagger");
+    const juce::String sub = bulbul::shapeNames()[shape] + (std::abs (st) > 0.01f ? (st < 0 ? ", low first" : ", high first") : juce::String());
+    g.drawText (sub, juce::Rectangle<float> (strip.getX() + 10.0f, strip.getY() + 26.0f, 100.0f, 16.0f), juce::Justification::centredLeft);
 
     if (proc.engine.viewLimiting.load())
     {
         g.setColour (t.warn);
         g.setFont (displayFont (*this, 13.0f));
-        g.drawText ("LIMITER", plot.reduced (6.0f), juce::Justification::topRight);
+        g.drawText ("LIMITER", plot.reduced (8.0f), juce::Justification::topRight);
     }
 }
 
@@ -927,43 +928,44 @@ void RoomView::paint (juce::Graphics& g)
 }
 
 //==============================================================================
-// Regime view
+// Envelope view
 //==============================================================================
-void RegimeView::mouseEnter (const juce::MouseEvent&)
-{
-    if (auto* c = findParentComponentOfClass<Content>()) c->showHint ("Regimes", describe ("regime"));
-}
-
-void RegimeView::paint (juce::Graphics& g)
+void EnvView::paint (juce::Graphics& g)
 {
     const auto& t = themeOf (*this);
-    auto r = getLocalBounds().toFloat().reduced (2.0f);
-    const float edges[] = { 0.0f, 0.02f, 0.25f, 0.5f, 0.75f, 1.0f };
-    const int now = proc.engine.viewRegime.load();
-    auto bar = r.removeFromTop (r.getHeight() * 0.6f);
-    for (int k = 0; k < 5; ++k)
-    {
-        const float x0 = bar.getX() + bar.getWidth() * (k == 0 ? 0.0f : edges[k]);
-        const float x1 = bar.getX() + bar.getWidth() * edges[k + 1];
-        auto seg = juce::Rectangle<float> (x0, bar.getY(), juce::jmax (8.0f, x1 - x0), bar.getHeight()).reduced (1.0f, 0.0f);
-        g.setColour (k == now ? t.value.withAlpha (0.35f) : t.panel2);
-        g.fillRect (seg);
-        g.setColour (t.line);
-        g.drawRect (seg, 1.0f);
-        if (k > 0)
-        {
-            g.setColour (k == now ? t.text : t.dim);
-            g.setFont (bodyFont (*this, 12.0f, k == now));
-            g.drawFittedText (bulbul::regimeNames()[k], seg.toNearestInt().reduced (2, 0), juce::Justification::centred, 2, 0.8f);
-        }
-    }
-    const float x = bar.getX() + bar.getWidth() * proc.engine.viewSyrinx.load();
-    g.setColour (t.mod);
-    g.fillRect (x - 1.5f, bar.getY() - 4.0f, 3.0f, bar.getHeight() + 8.0f);
+    auto r = getLocalBounds().toFloat().reduced (4.0f);
+    g.setColour (t.bg);
+    g.fillRoundedRectangle (r, 10.0f);
+    r = r.reduced (10.0f, 12.0f);
+    const float A = proc.getParam ("attack"), D = proc.getParam ("decay"), S = proc.getParam ("sustain");
+    const float H = proc.getParam ("hold"), R = proc.getParam ("release");
+    const bool inf = R >= bulbul::kReleaseInfinite - 0.05f;
+    // a compressed time axis, so short and long stages both show
+    auto w = [] (float s) { return std::log1p (s * 4.0f); };
+    const float holdPart = juce::jmax (0.0f, H - A - D);
+    const float total = w (A) + w (D) + w (holdPart) + (inf ? 1.2f : w (R));
+    const float k = r.getWidth() / juce::jmax (0.01f, total);
+    float x = r.getX();
+    juce::Path p;
+    p.startNewSubPath (x, r.getBottom());
+    x += w (A) * k; p.lineTo (x, r.getY());
+    x += w (D) * k; p.lineTo (x, r.getBottom() - S * r.getHeight());
+    x += w (holdPart) * k; p.lineTo (x, r.getBottom() - S * r.getHeight());
+    const float relStart = x;
+    if (inf) p.lineTo (r.getRight(), r.getBottom() - S * r.getHeight());
+    else { x += w (R) * k; p.quadraticTo (relStart + (x - relStart) * 0.2f, r.getBottom(), x, r.getBottom()); }
+    juce::Path fill (p);
+    fill.lineTo (inf ? r.getRight() : x, r.getBottom());
+    fill.closeSubPath();
+    g.setColour (t.value.withAlpha (0.18f));
+    g.fillPath (fill);
+    g.setColour (t.value);
+    g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     g.setColour (t.dim);
-    g.setFont (bodyFont (*this, 12.0f));
-    g.drawFittedText ("Now: " + bulbul::regimeNames()[now].toLowerCase() + ". The odd partials are the second voice.",
-                      r.toNearestInt(), juce::Justification::centredLeft, 2, 0.9f);
+    g.setFont (bodyFont (*this, 11.5f));
+    g.drawText (inf ? juce::String::fromUTF8 ("Release \xe2\x88\x9e: each voice lasts until a new one takes its place") : juce::String ("Attack, decay, sustain, hold, release"),
+                r.removeFromTop (16.0f), juce::Justification::centredRight);
+    juce::ignoreUnused (relStart);
 }
 
 //==============================================================================
@@ -1097,11 +1099,11 @@ namespace
 {
     const char* helpQuick[] =
     {
-        "1   Put Bulbul on a track. It sounds at once (Drone is on): a population of partials. Play notes to retune it, or turn Drone off to play it like a keyboard.",
-        "2   Turn LEASH (page 2) from 0 to 100 %: from a perfectly still spectrum to partials that drift, leap and escape. MUTATE gives the same settings a new wild behaviour.",
-        "3   Step through sounds with < and >, or click the sound's name for the preset menu. STORE sounds in A to D, then drag the pad dot to morph between them.",
-        "4   Drop a sound on the window to play its partials (Source: Sample). Live input plays the track's audio; Niches let Bulbul sing where the input leaves room.",
-        "5   More channels: SPACE & OUT > Output, then set the track's channel count (Reaper: the Route button)."
+        "1   Put Bulbul on a track and press play: it releases voices on its own. Each voice is a small spectrum of partials on a pitch from the scale.",
+        "2   DENSITY sets how often, from 30 a second down to one every 17 minutes. Sync to project lands them on a grid; Free spreads them like birds.",
+        "3   LOCK goes from always new (0) to a loop of 4 to 64 steps (100 %). NEW SEED draws again. Release at its end is infinite: voices last until a new one takes their place.",
+        "4   Pick a root and a scale on the PITCH page: modes, world scales, chromatic, off scale or microtonal. The DENSITY OVER TIME curve and STAGGER make a dawn chorus.",
+        "5   More channels: SPACE & OUT > Output, then set the track's channel count. The voices also go out as MIDI notes."
     };
     const char* helpKeys[][2] =
     {
@@ -1110,9 +1112,9 @@ namespace
         { "Delete", "back to default" },
         { "M  or right-click", "MIDI learn" },
         { "[  /  ]", "previous / next sound" },
-        { "U  /  S", "mutate / say what is happening" },
+        { "N  /  S", "new seed / say what is happening" },
         { "1 to 5  (with Ctrl)", "open a page" },
-        { "L  /  P", "load a sample / preset menu" },
+        { "P", "preset menu" },
         { "H  /  D  /  Esc", "this help / display / close" }
     };
 }
@@ -1174,11 +1176,10 @@ void HelpPanel::paint (juce::Graphics& g)
 // Content
 //==============================================================================
 Content::Content (BulbulProcessor& p, Settings& s)
-    : proc (p), settings (s), pad (p), spectrum (p), room (p),
-      droneT (p, "drone", "Drone"), lockSpaceT (p, "lockSpace", "Lock space"), lockPitchT (p, "lockPitch", "Lock pitch"),
+    : proc (p), settings (s), field (p), room (p), envView (p), pad (p),
+      lockSpaceT (p, "lockSpace", "Lock space"), lockPitchT (p, "lockPitch", "Lock pitch"),
       xK (p, "padX", "X", "Pad X"), yK (p, "padY", "Y", "Pad Y"), glideK (p, "glide", "Glide"),
-      attackK (p, "attack", "Attack"), releaseK (p, "release", "Release"),
-      regime (p), displayPanel (s), helpPanel (s)
+      displayPanel (s), helpPanel (s)
 {
     setTitle ("Bulbul");
     setWantsKeyboardFocus (true);
@@ -1186,7 +1187,6 @@ Content::Content (BulbulProcessor& p, Settings& s)
     main.setFocusContainerType (FocusContainerType::focusContainer);
     main.setTitle ("Bulbul");
 
-    // ---- top bar
     auto button = [this] (juce::TextButton& b, const juce::String& title, const juce::String& desc, std::function<void()> fn)
     {
         b.setTitle (title);
@@ -1207,36 +1207,30 @@ Content::Content (BulbulProcessor& p, Settings& s)
         announce ("Kept: " + lib.kept.back().name);
     });
     button (undoSoundBtn, "Undo sound", "Goes back to the sound before the last step (again: forward).", [this] { proc.browserUndo(); });
-    button (loadBtn, "Load sample", "Choose a wav, aif, flac, ogg or mp3 file: its partials become the Sample source. You can also drop one on the window.", [this] { loadDialog(); });
-    button (mutateBtn, "Mutate", describe ("mutate"), [this] { proc.mutate(); announce ("Mutated: seed " + juce::String ((int) proc.getParam ("seed"))); });
+    button (mutateBtn, "New seed", describe ("mutate"), [this] { proc.mutate(); announce ("New seed: " + juce::String ((int) proc.getParam ("seed"))); });
     button (displayBtn, "Display", "Theme, colours, font, size and display rate.", [this] { openDisplay(); });
     button (helpBtn, "Help", "Quick start and keyboard shortcuts.", [this] { openHelp(); });
     button (soundBtn, "Sound", "The sound playing now. Click for the preset menu: factory and User sounds, save, rename, delete, pad sets, export and import.",
             [this] { showPresetMenu(); });
+    mutateBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xfff0644d));
+    mutateBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff15181e));
 
-    // ---- play column
-    for (auto* c : std::initializer_list<juce::Component*> { &pad, &droneT, &lockSpaceT, &lockPitchT, &xK, &yK, &glideK, &attackK, &releaseK })
-        main.addAndMakeVisible (c);
-    button (backBtn, "Back", "Clears offsets: back to what the pad blend gives.", [this] { proc.padBack(); announce ("Back to the pad blend"); });
-    for (int c = 0; c < 4; ++c)
-    {
-        const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + c));
-        storeBtns[(size_t) c].setButtonText (letter);
-        button (storeBtns[(size_t) c], "Store " + letter,
-                "Stores the sound playing now in pad corner " + letter + ". The pad then morphs between the corners you stored.",
-                [this, c, letter]
-                {
-                    proc.storeCorner (c);
-                    announce ("Stored in " + letter + ": " + proc.cornerLabel (c));
-                    pad.repaint();
-                });
-    }
+    // ---- trigger column
+    trigS.add<Choice> (p, "clock", "Clock");
+    trigS.add<Knob> (p, "density", "Density");
+    gridC = &trigS.add<Choice> (p, "grid", "Grid");
+    trigS.add<Knob> (p, "voices", "Voices");
+    stealK = &trigS.add<Knob> (p, "stealFade", "Steal fade");
+    trigS.add<Toggle> (p, "startNote", "Start note", "Start with a note");
+    trigS.add<Knob> (p, "lock", "Lock");
+    trigS.add<Choice> (p, "steps", "Steps", "Lock steps");
+    trigS.add<Toggle> (p, "midiOut", "MIDI out");
+    main.addAndMakeVisible (trigS);
 
-    main.addAndMakeVisible (spectrum);
+    main.addAndMakeVisible (field);
     main.addAndMakeVisible (room);
 
-    // ---- page tabs
-    juce::TextButton* tabs[] = { &tabSource, &tabLeash, &tabSong, &tabNiche, &tabSpace };
+    juce::TextButton* tabs[] = { &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo };
     for (int i = 0; i < kTabs; ++i)
     {
         tabs[i]->setClickingTogglesState (false);
@@ -1244,38 +1238,30 @@ Content::Content (BulbulProcessor& p, Settings& s)
         button (*tabs[i], tabs[i]->getButtonText().toLowerCase() + " page", "Shows the " + tabs[i]->getButtonText().toLowerCase() + " page.", [this, i] { showTab (i); });
     }
 
-    // ---- SOURCE
-    sourceS.add<Choice> (p, "source", "Source");
-    sourceS.add<Knob> (p, "partials", "Partials");
-    sourceS.add<Knob> (p, "tilt", "Tilt");
-    sourceS.add<Knob> (p, "oddEven", "Odd / even");
-    sourceS.add<Knob> (p, "stretch", "Stretch");
-    sourceS.add<Knob> (p, "shift", "Shift");
-    sourceS.add<Knob> (p, "air", "Air");
-    sourceS.add<Knob> (p, "bloom", "Bloom");
-    sourceS.add<Knob> (p, "voices", "Voices");
-    sourceS.add<Choice> (p, "keyMode", "Keys");
-    sourceS.add<Knob> (p, "transpose", "Transpose");
-    rootK = &sourceS.add<Knob> (p, "root", "Root", "Sample root");
-    positionK = &sourceS.add<Knob> (p, "position", "Position", "Sample position");
-    scanK = &sourceS.add<Knob> (p, "scan", "Scan", "Sample scan");
-    regionK = &sourceS.add<Knob> (p, "regionWidth", "Region", "Region width");
-    sourceS.add<Knob> (p, "porta", "Porta", "Portamento");
-    sourceS.add<Knob> (p, "droneNote", "Drone note");
-    sourceS.add<Knob> (p, "bendRange", "Bend", "Bend range");
-    main.addAndMakeVisible (sourceS);
+    // ---- PITCH
+    pitchS.add<Choice> (p, "root", "Root");
+    pitchS.add<Choice> (p, "scale", "Scale");
+    edoK = &pitchS.add<Knob> (p, "edo", "EDO", "Divisions of the octave");
+    invertT = &pitchS.add<Toggle> (p, "invert", "Invert", "Invert scale");
+    pitchS.add<Toggle> (p, "weightRoot", "Root + 5th", "Weight root and fifth");
+    pitchS.add<Toggle> (p, "keysRoot", "Keys = root", "Keys set the root");
+    pitchS.add<Knob> (p, "low", "Low");
+    pitchS.add<Knob> (p, "high", "High");
+    pitchS.add<Knob> (p, "leap", "Leap");
+    pitchS.add<Knob> (p, "octaves", "Octaves");
+    pitchS.add<Knob> (p, "detune", "Detune");
+    pitchS.add<Knob> (p, "glideMs", "Glide", "Pitch glide");
+    main.addAndMakeVisible (pitchS);
 
-    // ---- LEASH & LENSES
-    leashS.add<Knob> (p, "leash", "Leash");
-    leashS.add<Knob> (p, "drift", "Drift");
-    leashS.add<Knob> (p, "leaps", "Leaps");
-    leashS.add<Knob> (p, "flicker", "Flicker");
-    leashS.add<Knob> (p, "wander", "Wander");
-    leashS.add<Knob> (p, "seed", "Seed");
-    auto& mut = leashS.add<Action> ("mutate", "New behaviour", "MUTATE", "Mutate", describe ("mutate"));
-    mut.button.onClick = [this] { proc.mutate(); announce ("Mutated: seed " + juce::String ((int) proc.getParam ("seed"))); };
-    leashS.add<Choice> (p, "tuning", "Tuning");
-    snapK = &leashS.add<Knob> (p, "snap", "Snap");
+    // ---- SPECTRUM & LENSES
+    specS.add<Knob> (p, "partials", "Partials");
+    specS.add<Knob> (p, "tilt", "Tilt");
+    specS.add<Knob> (p, "stretch", "Stretch");
+    specS.add<Knob> (p, "oddEven", "Odd / even");
+    specS.add<Knob> (p, "air", "Air");
+    specS.add<Knob> (p, "tune", "Tune", "Tune partials to the scale");
+    specS.add<Knob> (p, "shimmer", "Shimmer");
+    specS.add<Knob> (p, "vary", "Vary");
     lensS.add<Knob> (p, "mirror", "Mirror");
     pivotK = &lensS.add<Knob> (p, "pivot", "Pivot", "Mirror pivot");
     lensS.add<Knob> (p, "fold", "Fold");
@@ -1284,42 +1270,27 @@ Content::Content (BulbulProcessor& p, Settings& s)
     lensS.add<Knob> (p, "life", "Life");
     lensS.add<Choice> (p, "lifeRule", "Rule", "Life rule");
     lifeRateK = &lensS.add<Knob> (p, "lifeRate", "Life rate");
-    main.addAndMakeVisible (leashS);
+    main.addAndMakeVisible (specS);
     main.addAndMakeVisible (lensS);
 
-    // ---- SONG & SYRINX
-    songS.add<Knob> (p, "song", "Song");
-    songS.add<Choice> (p, "songStyle", "Style", "Song style");
-    songS.add<Knob> (p, "songRate", "Rate", "Song rate");
-    songS.add<Knob> (p, "songRange", "Range", "Song range");
-    songS.add<Knob> (p, "chorus", "Chorus");
-    songS.add<Toggle> (p, "songSync", "Sync", "Song sync");
-    syrinxS.add<Knob> (p, "syrinx", "Syrinx");
-    intervalK = &syrinxS.add<Knob> (p, "interval", "Interval", "Syrinx interval");
-    main.addAndMakeVisible (songS);
-    main.addAndMakeVisible (syrinxS);
-    syrinxS.addAndMakeVisible (regime);
-
-    // ---- NICHES & LFOS
-    nicheS.add<Choice> (p, "nicheMode", "Mode", "Niche mode");
-    nicheK = &nicheS.add<Knob> (p, "niche", "Amount", "Niche amount");
-    nicheSensK = &nicheS.add<Knob> (p, "nicheSens", "Sensitivity", "Niche sensitivity");
-    main.addAndMakeVisible (nicheS);
-    for (int i = 0; i < bulbul::kLfos; ++i)
-    {
-        auto& row = lfoRows[(size_t) i];
-        const juce::String id = "l" + juce::String (i + 1) + "_";
-        const juce::String n = "LFO " + juce::String (i + 1);
-        row.on = std::make_unique<Toggle> (p, id + "on", n, n + " on");
-        row.shape = std::make_unique<Choice> (p, id + "shape", "Wave", n + " wave");
-        row.dest = std::make_unique<Choice> (p, id + "dest", "Moves", n + " destination");
-        row.rate = std::make_unique<Knob> (p, id + "rate", "Rate", n + " rate", true);
-        row.depth = std::make_unique<Knob> (p, id + "depth", "Depth", n + " depth", true);
-        row.trace = std::make_unique<LfoTrace> (p, i);
-        for (auto* c : std::initializer_list<juce::Component*> { row.on.get(), row.shape.get(), row.dest.get(), row.rate.get(), row.depth.get(), row.trace.get() })
-            lfoS.addAndMakeVisible (c);
-    }
-    main.addAndMakeVisible (lfoS);
+    // ---- ENVELOPE & DENSITY
+    envS.add<Knob> (p, "attack", "Attack");
+    envS.add<Knob> (p, "decay", "Decay");
+    envS.add<Knob> (p, "sustain", "Sustain");
+    envS.add<Knob> (p, "hold", "Hold");
+    envS.add<Knob> (p, "release", "Release");
+    envS.add<Knob> (p, "envVary", "Vary", "Envelope vary");
+    main.addAndMakeVisible (envS);
+    main.addAndMakeVisible (envView);
+    densS.add<Choice> (p, "shape", "Shape", "Density shape");
+    cycleK = &densS.add<Knob> (p, "cycle", "Cycle");
+    amountK = &densS.add<Knob> (p, "amount", "Amount", "Curve amount");
+    staggerK = &densS.add<Knob> (p, "stagger", "Stagger");
+    densS.add<Knob> (p, "burst", "Bursts");
+    densS.add<Knob> (p, "turns", "Take turns");
+    densS.add<Toggle> (p, "densNotes", "Notes", "Curve shapes the notes");
+    densS.add<Toggle> (p, "densPartials", "Partials", "Curve shapes the partials");
+    main.addAndMakeVisible (densS);
 
     // ---- SPACE & OUT
     spaceS.add<Choice> (p, "placeBy", "Place by");
@@ -1337,15 +1308,49 @@ Content::Content (BulbulProcessor& p, Settings& s)
     multiS.add<Toggle> (p, "useCentre", "Centre spk", "Use centre speaker");
     multiS.add<Toggle> (p, "lfe", "LFE", "Feed the LFE");
     multiS.add<Knob> (p, "out", "Out", "Output level");
+    multiS.add<Knob> (p, "midiChannel", "MIDI ch", "MIDI out channel");
     main.addAndMakeVisible (spaceS);
     main.addAndMakeVisible (multiS);
+
+    // ---- LFOS & MORPH
+    for (int i = 0; i < bulbul::kLfos; ++i)
+    {
+        auto& row = lfoRows[(size_t) i];
+        const juce::String id = "l" + juce::String (i + 1) + "_";
+        const juce::String n = "LFO " + juce::String (i + 1);
+        row.on = std::make_unique<Toggle> (p, id + "on", n, n + " on");
+        row.shape = std::make_unique<Choice> (p, id + "shape", "Wave", n + " wave");
+        row.dest = std::make_unique<Choice> (p, id + "dest", "Moves", n + " destination");
+        row.rate = std::make_unique<Knob> (p, id + "rate", "Rate", n + " rate", true);
+        row.depth = std::make_unique<Knob> (p, id + "depth", "Depth", n + " depth", true);
+        row.trace = std::make_unique<LfoTrace> (p, i);
+        for (auto* c : std::initializer_list<juce::Component*> { row.on.get(), row.shape.get(), row.dest.get(), row.rate.get(), row.depth.get(), row.trace.get() })
+            lfoS.addAndMakeVisible (c);
+    }
+    main.addAndMakeVisible (lfoS);
+    for (auto* c : std::initializer_list<juce::Component*> { &pad, &lockSpaceT, &lockPitchT, &xK, &yK, &glideK })
+        morphS.addAndMakeVisible (c);
+    morphS.addAndMakeVisible (backBtn);
+    backBtn.setTitle ("Back"); backBtn.setDescription ("Clears offsets: back to what the pad blend gives.");
+    backBtn.onClick = [this] { proc.padBack(); announce ("Back to the pad blend"); };
+    for (int c = 0; c < 4; ++c)
+    {
+        const auto letter = juce::String::charToString ((juce::juce_wchar) ('A' + c));
+        auto& b = storeBtns[(size_t) c];
+        b.setButtonText (letter);
+        b.setTitle ("Store " + letter);
+        b.setDescription ("Stores the sound playing now in pad corner " + letter + ". The pad then morphs between the corners you stored.");
+        b.onClick = [this, c, letter] { proc.storeCorner (c); announce ("Stored in " + letter + ": " + proc.cornerLabel (c)); pad.repaint(); };
+        morphS.addAndMakeVisible (b);
+    }
+    main.addAndMakeVisible (morphS);
 
     // ---- panels
     addChildComponent (displayPanel);
     addChildComponent (helpPanel);
     displayPanel.onClose = [this] { closePanels(); };
     helpPanel.onClose = [this] { closePanels(); };
-    displayPanel.onDisplayRate = [this] (int r) { spectrum.displayRate = r; spectrum.repaint(); };
+    displayPanel.onDisplayRate = [this] (int r) { field.displayRate = r; field.repaint(); };
 
     juce::Component::SafePointer<Content> safe (this);
     proc.onSoundChanged = [safe]
@@ -1406,38 +1411,20 @@ void Content::closePanels()
     displayPanel.setVisible (false);
     helpPanel.setVisible (false);
     main.setEnabled (true);
-    if (wasOpen) pad.grabKeyboardFocus();
+    if (wasOpen) soundBtn.grabKeyboardFocus();
 }
 
 void Content::showTab (int t)
 {
     tab = juce::jlimit (0, kTabs - 1, t);
-    juce::TextButton* tabs[] = { &tabSource, &tabLeash, &tabSong, &tabNiche, &tabSpace };
+    juce::TextButton* tabs[] = { &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo };
     for (int i = 0; i < kTabs; ++i) tabs[i]->setToggleState (i == tab, juce::dontSendNotification);
-    sourceS.setVisible (tab == 0);
-    leashS.setVisible (tab == 1); lensS.setVisible (tab == 1);
-    songS.setVisible (tab == 2); syrinxS.setVisible (tab == 2);
-    nicheS.setVisible (tab == 3); lfoS.setVisible (tab == 3);
-    spaceS.setVisible (tab == 4); multiS.setVisible (tab == 4);
+    pitchS.setVisible (tab == 0);
+    specS.setVisible (tab == 1); lensS.setVisible (tab == 1);
+    envS.setVisible (tab == 2); envView.setVisible (tab == 2); densS.setVisible (tab == 2);
+    spaceS.setVisible (tab == 3); multiS.setVisible (tab == 3);
+    lfoS.setVisible (tab == 4); morphS.setVisible (tab == 4);
     resized();
-}
-
-void Content::loadDialog()
-{
-    chooser = std::make_unique<juce::FileChooser> ("Load a sample", juce::File::getSpecialLocation (juce::File::userMusicDirectory),
-                                                   "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
-    juce::Component::SafePointer<Content> safe (this);
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe] (const juce::FileChooser& fc)
-    {
-        if (safe == nullptr || fc.getResult() == juce::File()) return;
-        if (safe->proc.loadSample (fc.getResult()))
-        {
-            if ((int) safe->proc.getParam ("source") != bulbul::SrcSample) safe->proc.setParam ("source", (float) bulbul::SrcSample);
-            safe->announce ("Loaded " + fc.getResult().getFileName() + ": source set to Sample, root "
-                            + juce::MidiMessage::getMidiNoteName ((int) safe->proc.getParam ("root"), true, true, 4));
-        }
-        else safe->announce ("Could not read " + fc.getResult().getFileName());
-    });
 }
 
 void Content::soundChanged()
@@ -1462,16 +1449,14 @@ bool Content::keyPressed (const juce::KeyPress& k)
         if (c >= '1' && c <= '5') { showTab (c - '1'); return true; }
         return false;
     }
-    const auto ch = k.getTextCharacter();
-    switch (ch)
+    switch (k.getTextCharacter())
     {
         case 'h': case 'H': openHelp(); return true;
         case 'd': case 'D': openDisplay(); return true;
-        case 'u': case 'U': proc.mutate(); announce ("Mutated: seed " + juce::String ((int) proc.getParam ("seed"))); return true;
+        case 'n': case 'N': proc.mutate(); announce ("New seed: " + juce::String ((int) proc.getParam ("seed"))); return true;
         case 's': case 'S': announce (proc.describeNow()); return true;
         case '[': proc.stepSound (-1); announce (proc.currentName); return true;
         case ']': proc.stepSound (1); announce (proc.currentName); return true;
-        case 'l': case 'L': loadDialog(); return true;
         case 'b': case 'B': case 'p': case 'P': showPresetMenu(); return true;
         default: break;
     }
@@ -1480,56 +1465,47 @@ bool Content::keyPressed (const juce::KeyPress& k)
 
 juce::String Content::statusText() const
 {
-    const int src = (int) proc.getParam ("source");
-    if (src == bulbul::SrcSample && ! proc.engine.hasSample.load()) return "Sample source: drop a sound on the window, or LOAD SAMPLE.";
-    if (src == bulbul::SrcLive && proc.engine.viewInput.load() < 1.0e-4f) return "Live input: no audio on the track's input yet.";
     juce::String s;
-    const int note = proc.engine.viewNote.load();
-    if (note >= 0) s << "Note " << juce::MidiMessage::getMidiNoteName (note, true, true, 4) << "   ";
+    if (! proc.engine.viewRunning.load()) s << "Synced: press play in the host   ";
     if (proc.engine.viewLimiting.load()) s << "Safety limiter working   ";
-    s << proc.engine.viewActive.load() << " partials";
+    s << proc.engine.viewVoices.load() << " voices, " << proc.engine.viewActive.load() << " partials";
     return s;
 }
 
 void Content::timerCallback()
 {
-    // the back button lights while offsets exist
     backBtn.setColour (juce::TextButton::buttonColourId, proc.padHasOffsets() ? themeOf (*this).warn.withAlpha (0.6f) : themeOf (*this).panel2);
     backBtn.setEnabled (proc.padHasOffsets());
     undoSoundBtn.setEnabled (proc.canBrowserUndo());
     for (int c = 0; c < 4; ++c)
         storeBtns[(size_t) c].setColour (juce::TextButton::buttonColourId,
                                          proc.cornerStored[(size_t) c] ? themeOf (*this).value.withAlpha (0.35f) : themeOf (*this).panel2);
-    backBtn.setVisible (proc.anyCornerStored());
 
     // grey what does nothing now
-    const int src = (int) proc.getParam ("source");
-    const bool sample = src == bulbul::SrcSample;
-    rootK->setDimmed (src == bulbul::SrcSeries);
-    positionK->setDimmed (! sample); scanK->setDimmed (! sample);
-    regionK->setDimmed (! sample || (int) proc.getParam ("keyMode") != bulbul::KeyRegion);
-    snapK->setDimmed ((int) proc.getParam ("tuning") == bulbul::TuneFree);
+    const bool sync = (int) proc.getParam ("clock") == bulbul::ClockSync;
+    gridC->setDimmed (! sync);
+    const auto& sc = bulbul::scales()[(size_t) juce::jlimit (0, (int) bulbul::scales().size() - 1, (int) proc.getParam ("scale"))];
+    edoK->setDimmed (sc.kind != 3);
+    invertT->setDimmed (! bulbul::invertible (sc));
     pivotK->setDimmed (proc.getParam ("mirror") <= 0.0f);
     lifeRateK->setDimmed (proc.getParam ("life") <= 0.0f);
-    const bool niche = (int) proc.getParam ("nicheMode") != bulbul::NicheOff;
-    nicheK->setDimmed (! niche); nicheSensK->setDimmed (! niche);
-    intervalK->setDimmed (proc.getParam ("syrinx") <= 0.0f);
+    const bool steady = (int) proc.getParam ("shape") == bulbul::ShapeSteady;
+    cycleK->setDimmed (steady); amountK->setDimmed (steady);
+    stealK->setDimmed (false);
 
-    // multichannel and input notes
     const int need = proc.engine.viewOutChannels.load(), have = proc.engine.viewTrackChannels.load();
     multiS.setNote (have < need ? "TRACK: " + juce::String (need) + " CH" : juce::String());
-    nicheS.setNote (niche && proc.engine.viewInput.load() < 1.0e-4f ? "NO INPUT" : juce::String());
+    trigS.setNote (proc.engine.viewRunning.load() ? juce::String() : "PRESS PLAY");
 
     const auto st = statusText();
     if (st != lastStatus) { lastStatus = st; repaint (0, getHeight() - 40, getWidth(), 40); }
 
-    // screen readers: the views describe what they show
     static int slow = 0;
     if (++slow >= 10)
     {
         slow = 0;
         const auto spoken = proc.describeNow();
-        if (spoken != lastSpoken) { lastSpoken = spoken; spectrum.setDescription (describe ("spectrum") + " Now: " + spoken); }
+        if (spoken != lastSpoken) { lastSpoken = spoken; field.setDescription (describe ("field") + " Now: " + spoken); }
     }
 }
 
@@ -1537,49 +1513,34 @@ void Content::paint (juce::Graphics& g)
 {
     const auto& t = themeOf (*this);
     g.fillAll (t.bg);
-    if (t.decor)
-    {
-        g.setColour (t.line.withAlpha (0.18f));
-        for (int x = -getHeight(); x < getWidth(); x += 26)
-            g.drawLine ((float) x, (float) getHeight(), (float) (x + getHeight()), 0.0f, 0.5f);
-    }
 
-    // header band
     auto header = juce::Rectangle<float> (12.0f, 10.0f, (float) getWidth() - 24.0f, 46.0f);
-    const auto band = chamfer (header, 16.0f, false, true, false, true);
-    g.setColour (t.panel2);
-    g.fillPath (band);
-    g.setColour (t.line);
-    g.strokePath (band, juce::PathStrokeType (1.0f));
-    g.setColour (t.text);
-    g.setFont (displayFont (*this, 26.0f));
-    g.drawText ("BULBUL", juce::Rectangle<float> (28.0f, 12.0f, 160.0f, 28.0f), juce::Justification::centredLeft);
-    g.setColour (t.dim);
-    g.setFont (bodyFont (*this, 10.5f));
-    g.drawText ("LIFE PASS FILTER", juce::Rectangle<float> (28.0f, 38.0f, 160.0f, 14.0f), juce::Justification::centredLeft);
-    g.setColour (t.value);
-    g.fillRect (190.0f, 18.0f, 3.0f, 30.0f);
-
-    // play column frame
-    auto playR = juce::Rectangle<float> (12.0f, 64.0f, 288.0f, 376.0f);
     g.setColour (t.panel);
-    g.fillPath (chamfer (playR, 14.0f));
+    g.fillRoundedRectangle (header, 16.0f);
     g.setColour (t.line);
-    g.strokePath (chamfer (playR.reduced (0.5f), 14.0f), juce::PathStrokeType (1.0f));
+    g.drawRoundedRectangle (header.reduced (0.5f), 16.0f, 1.0f);
+    // the bird: a dark body, iridescent sheen, coral bill
+    {
+        const float cx = 38.0f, cy = 33.0f;
+        g.setColour (t.panel2);
+        g.fillEllipse (cx - 13.0f, cy - 13.0f, 26.0f, 26.0f);
+        g.setColour (juce::Colour (0xff7f9cf0)); g.fillEllipse (cx - 6.5f, cy - 0.5f, 4.4f, 4.4f);
+        g.setColour (juce::Colour (0xff5fb8aa)); g.fillEllipse (cx - 0.8f, cy - 5.0f, 3.6f, 3.6f);
+        g.setColour (juce::Colour (0xffa88ae8)); g.fillEllipse (cx + 3.6f, cy - 0.5f, 2.8f, 2.8f);
+        juce::Path bill; bill.addTriangle (cx + 6.0f, cy - 6.0f, cx + 11.0f, cy - 8.0f, cx + 8.0f, cy - 3.0f);
+        g.setColour (juce::Colour (0xfff0644d)); g.fillPath (bill);
+    }
     g.setColour (t.text);
-    g.setFont (displayFont (*this, 16.0f));
-    g.drawText ("PLAY", juce::Rectangle<float> (24.0f, 70.0f, 120.0f, 20.0f), juce::Justification::centredLeft);
+    g.setFont (bodyFont (*this, 22.0f, true));
+    g.drawText ("Bulbul", juce::Rectangle<float> (58.0f, 12.0f, 120.0f, 26.0f), juce::Justification::centredLeft);
     g.setColour (t.dim);
-    g.setFont (bodyFont (*this, 11.5f));
-    g.drawText (proc.padReadout(), juce::Rectangle<float> (70.0f, 70.0f, 220.0f, 20.0f), juce::Justification::centredRight);
+    g.setFont (bodyFont (*this, 11.0f));
+    g.drawText ("Life Pass Filter", juce::Rectangle<float> (58.0f, 36.0f, 120.0f, 14.0f), juce::Justification::centredLeft);
 
-    // hints bar / status
     auto bar = juce::Rectangle<float> (12.0f, (float) getHeight() - 34.0f, (float) getWidth() - 24.0f, 26.0f);
-    g.setColour (t.panel2);
-    g.fillRect (bar);
-    g.setColour (t.line);
-    g.drawRect (bar, 1.0f);
-    auto br = bar.reduced (10.0f, 0.0f);
+    g.setColour (t.panel);
+    g.fillRoundedRectangle (bar, 10.0f);
+    auto br = bar.reduced (12.0f, 0.0f);
     if (settings.hints && (hintTitle.isNotEmpty() || hintText.isNotEmpty()))
     {
         g.setColour (t.value);
@@ -1592,7 +1553,7 @@ void Content::paint (juce::Graphics& g)
     }
     g.setColour (t.dim);
     g.setFont (bodyFont (*this, 12.0f));
-    g.drawText (lastStatus, bar.reduced (10.0f, 0.0f), juce::Justification::centredRight);
+    g.drawText (lastStatus, bar.reduced (12.0f, 0.0f), juce::Justification::centredRight);
 }
 
 void Content::resized()
@@ -1600,42 +1561,35 @@ void Content::resized()
     for (auto* p : { (juce::Component*) &displayPanel, (juce::Component*) &helpPanel }) p->setBounds (getLocalBounds());
     main.setBounds (getLocalBounds());
 
-    // top bar
-    int x = 210;
+    int x = 186;
     auto place = [&x] (juce::Component& c, int w) { c.setBounds (x, 17, w, 32); x += w + 6; };
     place (prevBtn, 34); place (soundBtn, 300); place (nextBtn, 34); place (keepBtn, 72); place (undoSoundBtn, 72);
     x += 14;
-    place (loadBtn, 130); place (mutateBtn, 96);
+    place (mutateBtn, 110);
     x = getWidth() - 24 - 186;
     place (displayBtn, 96); place (helpBtn, 84);
 
-    // play column
-    pad.setBounds (22, 94, 196, 180);
-    droneT.setBounds (224, 92, 72, 56);
-    lockSpaceT.setBounds (224, 150, 72, 56);
-    lockPitchT.setBounds (224, 208, 72, 56);
-    backBtn.setBounds (228, 280, 64, 24);
-    for (int c = 0; c < 4; ++c) storeBtns[(size_t) c].setBounds (70 + c * 37, 280, 33, 24);
-    xK.setBounds (18, 308, 92, 64);  yK.setBounds (110, 308, 92, 64);  glideK.setBounds (202, 308, 92, 64);
-    attackK.setBounds (18, 372, 92, 64); releaseK.setBounds (110, 372, 92, 64);
-
-    spectrum.setBounds (308, 64, 692, 376);
+    trigS.setBounds (12, 64, 290, 376);
+    field.setBounds (310, 64, 690, 376);
     room.setBounds (1008, 64, 260, 376);
 
-    // page tabs
-    juce::TextButton* tabs[] = { &tabSource, &tabLeash, &tabSong, &tabNiche, &tabSpace };
+    juce::TextButton* tabs[] = { &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo };
     int tx = 12;
-    for (auto* b : tabs) { b->setBounds (tx, 448, 180, 30); tx += 184; }
+    for (auto* b : tabs) { b->setBounds (tx, 448, 190, 30); tx += 194; }
 
     const juce::Rectangle<int> page (12, 486, getWidth() - 24, 310);
-    sourceS.setBounds (page.getX(), page.getY(), sourceS.preferredWidth(), 240);
-    leashS.setBounds (page.getX(), page.getY(), leashS.preferredWidth(), 240);
-    lensS.setBounds (page.getX() + leashS.preferredWidth() + 8, page.getY(), lensS.preferredWidth(), 240);
-    songS.setBounds (page.getX(), page.getY(), songS.preferredWidth(), 240);
-    syrinxS.setBounds (page.getX() + songS.preferredWidth() + 8, page.getY(), page.getWidth() - songS.preferredWidth() - 8, 240);
-    regime.setBounds (syrinxS.preferredWidth() + 4, 44, syrinxS.getWidth() - syrinxS.preferredWidth() - 20, 120);
-    nicheS.setBounds (page.getX(), page.getY(), nicheS.preferredWidth(), 144);
-    lfoS.setBounds (page.getX() + nicheS.preferredWidth() + 8, page.getY(), page.getWidth() - nicheS.preferredWidth() - 8, page.getHeight());
+    pitchS.setBounds (page.getX(), page.getY(), pitchS.preferredWidth(), 240);
+    specS.setBounds (page.getX(), page.getY(), specS.preferredWidth(), 240);
+    lensS.setBounds (page.getX() + specS.preferredWidth() + 8, page.getY(), lensS.preferredWidth(), 240);
+    envS.setBounds (page.getX(), page.getY(), envS.preferredWidth(), 240);
+    densS.setBounds (page.getX() + envS.preferredWidth() + 8, page.getY(), densS.preferredWidth(), 240);
+    {
+        const int ex = densS.getRight() + 8;
+        envView.setBounds (ex, page.getY(), page.getRight() - ex, 240);
+    }
+    spaceS.setBounds (page.getX(), page.getY(), spaceS.preferredWidth(), 240);
+    multiS.setBounds (page.getX() + spaceS.preferredWidth() + 8, page.getY(), multiS.preferredWidth(), 240);
+    lfoS.setBounds (page.getX(), page.getY(), 900, page.getHeight());
     {
         int y = 40;
         for (int i = 0; i < bulbul::kLfos; ++i)
@@ -1646,15 +1600,21 @@ void Content::resized()
             row.dest->setBounds (238, y, 130, 64);
             row.rate->setBounds (372, y, 140, 64);
             row.depth->setBounds (516, y, 140, 64);
-            row.trace->setBounds (664, y + 14, juce::jmax (60, lfoS.getWidth() - 680), 40);
+            row.trace->setBounds (664, y + 14, 220, 40);
             y += 66;
         }
     }
-    spaceS.setBounds (page.getX(), page.getY(), spaceS.preferredWidth(), 240);
-    multiS.setBounds (page.getX() + spaceS.preferredWidth() + 8, page.getY(), multiS.preferredWidth(), 240);
+    morphS.setBounds (page.getX() + 908, page.getY(), page.getWidth() - 908, page.getHeight());
+    {
+        pad.setBounds (12, 40, 196, 170);
+        lockSpaceT.setBounds (214, 40, 108, 56);
+        lockPitchT.setBounds (214, 98, 108, 56);
+        backBtn.setBounds (218, 168, 96, 26);
+        for (int c = 0; c < 4; ++c) storeBtns[(size_t) c].setBounds (14 + c * 49, 216, 45, 24);
+        xK.setBounds (8, 244, 100, 62); yK.setBounds (110, 244, 100, 62); glideK.setBounds (212, 244, 110, 62);
+    }
 }
 
-//==============================================================================
 //==============================================================================
 // The preset menu (click on the sound's name)
 //==============================================================================
@@ -1919,25 +1879,8 @@ void BulbulEditor::paintOverChildren (juce::Graphics& g)
     g.setColour (t.value);
     g.drawRect (getLocalBounds().reduced (6), 3);
     g.setFont (settings->display (40.0f * settings->scale()));
-    g.drawText ("DROP TO LOAD THE SAMPLE", getLocalBounds(), juce::Justification::centred);
+    g.drawText ("", getLocalBounds(), juce::Justification::centred);
 }
 
-bool BulbulEditor::isInterestedInFileDrag (const juce::StringArray& files)
-{
-    for (auto& f : files)
-        for (auto* ext : { ".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg" })
-            if (f.endsWithIgnoreCase (ext)) return true;
-    return false;
-}
-
-void BulbulEditor::filesDropped (const juce::StringArray& files, int, int)
-{
-    dragging = false;
-    for (auto& f : files)
-        if (proc.loadSample (juce::File (f)))
-        {
-            content.announce ("Loaded " + juce::File (f).getFileName());
-            break;
-        }
-    repaint();
-}
+bool BulbulEditor::isInterestedInFileDrag (const juce::StringArray&) { return false; }
+void BulbulEditor::filesDropped (const juce::StringArray&, int, int) { dragging = false; repaint(); }

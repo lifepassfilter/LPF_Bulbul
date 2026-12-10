@@ -19,7 +19,7 @@ struct Theme
     bool light = false;
 };
 
-inline juce::StringArray themeNames()   { return { "Dusk", "Daylight", "High contrast", "Night" }; }
+inline juce::StringArray themeNames()   { return { "Black bulbul", "Daylight", "High contrast", "Night" }; }
 inline juce::StringArray paletteNames() { return { "Standard", "Blue / orange (red-green safe)", "Red / teal (blue-yellow safe)", "Monochrome" }; }
 inline juce::StringArray fontNames()    { return { "Atkinson Hyperlegible", "OpenDyslexic", "System font" }; }
 inline juce::StringArray scaleNames()   { return { "100 %", "115 %", "130 %", "150 %" }; }
@@ -42,7 +42,7 @@ public:
         palette       = props->getIntValue ("palette", 0);
         font          = props->getIntValue ("font", 0);
         scaleIndex    = props->getIntValue ("scale", 0);
-        styled        = props->getBoolValue ("styledHeadings", true);
+        styled        = props->getBoolValue ("styledHeadings2", false);
         reducedMotion = props->getBoolValue ("reducedMotion", false);
         hints         = props->getBoolValue ("hints", true);
         showHelpOnStart = props->getBoolValue ("showHelpOnStart", true);
@@ -58,7 +58,7 @@ public:
     ~Settings() { save(); }
 
     int  theme = 0, palette = 0, font = 0, scaleIndex = 0;
-    bool styled = true, reducedMotion = false, hints = true, showHelpOnStart = true;
+    bool styled = false, reducedMotion = false, hints = true, showHelpOnStart = true;
 
     struct Listener { virtual ~Listener() = default; virtual void displaySettingsChanged() = 0; };
     void addListener (Listener* l)    { listeners.add (l); }
@@ -105,14 +105,14 @@ public:
             case 3: // Night: dim, warm, low blue
                 t = { C (0xff070505), C (0xff0f0b0a), C (0xff151010), C (0xff2e2421), C (0xffd8c9ba), C (0xff9c8a7b), C (0xffffd9b0) };
                 break;
-            default: // Dusk
-                t = { C (0xff0b0910), C (0xff13101a), C (0xff1b1724), C (0xff352d44), C (0xfff2eef8), C (0xff9d94ad), C (0xffffffff) };
+            default: // Black bulbul: glossy black, iridescent blue-green, coral bill
+                t = { C (0xff0e1014), C (0xff15181e), C (0xff1b1f27), C (0xff2a303a), C (0xffe8eaef), C (0xff9aa1ae), C (0xffffffff) };
                 break;
         }
 
         // value / modulation / warning, tuned per palette and per light or dark background
         struct P { juce::uint32 v, m, w; };
-        static const P dark[4]  = { { 0xffff7aa8, 0xff5fe0d0, 0xffffc247 },    // pink / aqua / amber
+        static const P dark[4]  = { { 0xff7f9cf0, 0xff5fb8aa, 0xfff0644d },    // iridescent blue / teal / coral
                                     { 0xffffb000, 0xff6c95ff, 0xfffe6100 },    // amber / blue
                                     { 0xffff5a5a, 0xff3fd7c6, 0xffffffff },    // red / teal
                                     { 0xffffffff, 0xffa9b4c2, 0xffffffff } };
@@ -141,7 +141,7 @@ private:
         props->setValue ("palette", palette);
         props->setValue ("font", font);
         props->setValue ("scale", scaleIndex);
-        props->setValue ("styledHeadings", styled);
+        props->setValue ("styledHeadings2", styled);
         props->setValue ("reducedMotion", reducedMotion);
         props->setValue ("hints", hints);
         props->setValue ("showHelpOnStart", showHelpOnStart);
@@ -155,19 +155,11 @@ private:
 
 //==============================================================================
 // Shape helpers for the angular HUD look
-inline juce::Path chamfer (juce::Rectangle<float> r, float c, bool tl = false, bool tr = true, bool br = false, bool bl = true)
+inline juce::Path chamfer (juce::Rectangle<float> r, float c, bool = false, bool = true, bool = false, bool = true)
 {
-    c = juce::jmin (c, r.getWidth() * 0.5f, r.getHeight() * 0.5f);
+    // Bulbul: soft rounded corners everywhere
     juce::Path p;
-    p.startNewSubPath (r.getX() + (tl ? c : 0.0f), r.getY());
-    p.lineTo (r.getRight() - (tr ? c : 0.0f), r.getY());
-    if (tr) p.lineTo (r.getRight(), r.getY() + c);
-    p.lineTo (r.getRight(), r.getBottom() - (br ? c : 0.0f));
-    if (br) p.lineTo (r.getRight() - c, r.getBottom());
-    p.lineTo (r.getX() + (bl ? c : 0.0f), r.getBottom());
-    if (bl) p.lineTo (r.getX(), r.getBottom() - c);
-    p.lineTo (r.getX(), r.getY() + (tl ? c : 0.0f));
-    p.closeSubPath();
+    p.addRoundedRectangle (r, juce::jmin (c, 16.0f, r.getHeight() * 0.5f));
     return p;
 }
 

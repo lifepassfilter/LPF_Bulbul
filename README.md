@@ -1,30 +1,26 @@
 # Bulbul
 
-**Bulbul (Life Pass Filter)** is a spectral instrument for Reaper and other VST3 hosts.
-Every sound is a population of partials (sine waves). Each partial has its own pitch, level
-and place in the room, and its own behaviour. One control, the **Leash**, takes them from a
-perfectly still, ordered spectrum to partials that drift, leap and escape. Around it: lenses that
-bend the whole spectrum, bird-like **Song**, a two-voice **Syrinx** that goes through the
-non-linear regimes of animal voices, and **Niches** that make the partials sing where the
-track's input leaves room. Output goes from stereo to 20 channels, with every partial placed on
-its own.
+**Bulbul (Life Pass Filter)** is a spectral generator for Reaper and other VST3 hosts. It releases
+voices on its own: each voice is a small spectrum of partials on a pitch drawn from a scale, with its
+own envelope, and every partial has its own place in the room. From very controlled (a locked loop in
+a mode, on the project's grid) to fully random (free timing, off-scale pitches), and from 30 voices a
+second down to one every 17 minutes for very slow ambient. Output from stereo to 20 channels; the
+voices also go out as MIDI notes.
 
-Original C++ (JUCE 8), same multichannel system, accessibility and preset library as the other
-Life Pass Filter plugins (Facet, Sediments, Shoals, Migrations).
+Original C++ (JUCE 8). Same multichannel system, accessibility and preset library as the other Life
+Pass Filter plugins. The default theme takes its colours from the black bulbul of Taiwan: glossy
+black, iridescent blue-green, a coral bill.
 
 ## What it does
 
-- **Three sources.** *Series*: a harmonic series you shape (Partials, Tilt, Odd / even, Stretch, Shift, Air, Bloom). *Sample*: drop any wav / aif / flac / ogg / mp3 (up to 5 minutes): it is analysed into up to 128 partial tracks, read at Position and Scan speed; Keys = Transpose, **Region** (each note lets only the partials near its pitch sing: a spectral keyboard) or Fixed. *Live input*: the track's audio, analysed in real time and played as partials.
-- **Leash**: 0 = every partial stays exactly in place; up = Drift (wandering pitch), Leaps (jumps that come back), Flicker (shimmering level), Wander (movement in the room); past 70 % partials may escape the spectrum altogether. Everything random comes from the **Seed**: the same seed always gives the same wild behaviour; **MUTATE** takes the next one. **Tuning** (12-TET, just, pentatonic, whole tone, harmonic) with **Snap** pulls the wild partials back to a scale: with a long leash they leap from note to note.
-- **Lenses**: **Mirror** (turns the spectrum upside down around a Pivot: the harmonic series becomes an undertone series), **Fold**, **Shuffle** (each partial takes another's level), **Crush** (a coarse grid for frequencies and levels), **Life** (an elementary cellular automaton, rules 30, 90, 110, 150, 184, switches partials on and off).
-- **Song**: bird-like phrases (syllables repeated in motifs, then a rest) in six styles: mixed, nightingale, trills, whistles, chirps, insects. Rate, Range, **Chorus** (each band of partials sings its own phrases, taking turns like a dawn chorus), Sync to the host's tempo.
-- **Syrinx**: the odd partials become a second voice (Interval). Turning Syrinx up goes through *two voices* (locking to a simple ratio), *subharmonics*, *biphonation* and *deterministic chaos*. Aftertouch pushes it.
-- **Niches** (the acoustic niche hypothesis): listens to the track's input. *Duck*: partials go quiet where the input is loud. *Seek*: they move to free frequencies. *Polite*: everything waits while the input sounds.
-- **Space**: Place by frequency (low in the middle, high around), rank, bands, random or voice; Spread, Height, **Swarm** (partials fly like a flock, pulled home by a spring), **Orbit** (optionally faster for high partials: a spectral vortex), **Doppler** from each partial's own movement (Room size; Wild range x 0.05 to x 20), Scatter.
-- **4 LFOs** (sine, triangle, saw, square, s/h, smooth random) on 16 destinations. Mod wheel lengthens the Leash.
-- **Play**: up to 8 voices sharing 128 partials, Drone (sounds all the time, notes retune it), Attack, Release, Portamento, Glide (how long every setting change takes to arrive).
-- **XY pad**: STORE sounds in A-D and morph between them; Lock space and Lock pitch; pad sets in the library.
-- **Preset menu** (click the sound's name): 38 factory sounds in 8 families (Strict, Alive, Song, Syrinx, Feral, Habitat, Sample, Live), User banks and Kept sounds shared by every instance; Save, Rename, Delete, Export, Import.
+- **Trigger**: *Sync to project* (voices land on the host's grid, 1/32 to 1 bar, while it plays) or *Free* (irregular timing around the average, like birds). **Density** is one knob for how often: 30 a second to one every 17 minutes. **Voices** (1-16) share 128 partials; when all are busy, the oldest fades over **Steal fade**. **Start with a note** plays at once when playback starts or a sound is chosen.
+- **Lock**: 0 = every voice is a new draw; up = steps of a loop come back more often; 100 % = a fixed loop of 4 to 64 steps. Density and the scale still act on a locked loop. **New seed** draws again; the same seed always gives the same voices.
+- **Density over time**: Steady, Dawn, Swell or Dusk over a cycle of 1-256 bars, with Amount, **Stagger** (-100 low registers first, 0 together, +100 high first; with Steady, the partials inside each voice), Bursts and Take turns, on the notes and/or the partials: a dawn chorus.
+- **Pitch**: root and 54 scales: chromatic, off scale (any pitch), the 7 modes, the minor family (harmonic, melodic and their modes), pentatonic and blues, symmetric, world (Hirajoshi, In, Iwato, Kumoi, Yo, Ryukyu, Pelog, Slendro, Hijaz, Bhairav, Hungarian minor, Persian, maqams in quarter tones...), microtonal (EDO 5-72, just intonation, harmonic and subharmonic series, Bohlen-Pierce). Invert, weight of root and fifth, Low / High range, Leap (melodic steps), Octaves, Detune, Glide. MIDI notes in set the root.
+- **Spectrum** of each voice: Partials, Tilt, Stretch, Odd / even, Air (noise bands), **Tune** (the partials follow the scale too), **Shimmer** (partials come and go), **Vary** (each voice draws its own spectrum). Lenses: Mirror, Fold, Shuffle, Crush, Life (cellular automaton).
+- **Envelope** per voice: Attack, Decay, Sustain, Hold, Release (up to **infinite**: a voice lasts until a new one takes its place), Vary.
+- **Space**: each partial placed by frequency, rank, bands, random or voice; Spread, Height, Swarm, Orbit (optionally faster for high partials), Doppler from each partial's movement, Scatter.
+- **4 LFOs** (down to 0.001 Hz) on 16 destinations, XY pad morphing between four stored sounds, MIDI learn, 25 factory sounds in 6 families (Ambient, Chorus, Melodic, Microtonal, Lenses, Space), User banks.
 
 ## Multichannel (SPACE & OUT page)
 
@@ -38,8 +34,8 @@ Life Pass Filter plugins (Facet, Sediments, Shoals, Migrations).
 | One band per channel (mono) | 9 |
 
 In Reaper, set the track's channel count to match (the Route button). The plugin offers 20
-outputs and uses only what the format needs. For Live input and Niches, the track's audio goes
-in on the plugin's input (stereo); it is analysed, never passed through.
+outputs and uses only what the format needs. To play another instrument with the voices, route
+Bulbul's MIDI output to it (Reaper: the track's MIDI hardware output / sends).
 
 ## Install (Windows)
 
@@ -62,26 +58,26 @@ On Windows, `BUILD.bat` does all of this and copies the VST3 next to it.
 JUCE 8.0.4 is downloaded by CMake (or point `JUCE_DIR` at a local copy).
 GitHub Actions builds Windows and macOS on every push to `main` and publishes a release.
 
-The render test plays every factory sound and every output format, checks notes and release,
-voice stealing, extreme settings, determinism (same seed, same sound; Mutate changes it), that
-Leash 0 keeps the series exactly harmonic, and prints a CPU figure (about 7-8 % of one cloud core
-for 128 partials, stereo to 20 channels). `BulbulRenderTest --demos <folder>` renders the
+The render test plays every factory sound and output format, checks the clock (Free average rate,
+Sync grid), Lock loops, all 54 scales (and that D Dorian and its inversion keep their notes), infinite
+release and voice stealing, determinism, extreme settings, and prints a CPU figure (about 5-9 % of one
+cloud core with 16 voices sharing 128 partials). `BulbulRenderTest --demos <folder>` renders the
 listening demos.
 
 ## Your sounds
 
 The User library is `Bulbul user banks.json` in `%APPDATA%\LPF\Bulbul` on Windows,
-`~/Library/Application Support/LPF/Bulbul` on macOS. The session keeps the sound that plays,
-the pad corners and the sample path (the sample is analysed again on load).
+`~/Library/Application Support/LPF/Bulbul` on macOS. The session keeps the sound that plays
+and the pad corners.
 
 ## Accessibility
 
-Themes (Dusk, Daylight, High contrast, Night), colour-blind palettes, Atkinson Hyperlegible or
+Themes (Black bulbul, Daylight, High contrast, Night), colour-blind palettes, Atkinson Hyperlegible or
 OpenDyslexic, UI size 100-150 %, reduced motion, hints bar, full keyboard control (Tab, arrows,
-Delete to reset, M for MIDI learn, `[` `]` to step sounds, U to mutate, S to hear what is
+Delete to reset, M for MIDI learn, `[` `]` to step sounds, N for a new seed, S to hear what is
 happening, Ctrl+1-5 for pages), and screen-reader titles and descriptions for every control.
-The spectrum view describes itself in words (source, partials sounding, Leash, Syrinx regime,
-Song, Niches), so nothing is shown only as a picture.
+The field view describes itself in words (scale, clock, density, voices, Lock, where the density
+curve is), so nothing is shown only as a picture.
 
 ## License
 

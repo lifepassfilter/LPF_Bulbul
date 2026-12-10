@@ -106,6 +106,7 @@ class Choice : public Control
 {
 public:
     Choice (BulbulProcessor&, const juce::String& paramID, const juce::String& label, const juce::String& a11y = {});
+    void setDimmed (bool d) { setAlpha (d ? 0.45f : 1.0f); }
     void resized() override;
     void paint (juce::Graphics&) override;
 private:
@@ -117,6 +118,7 @@ class Toggle : public Control
 {
 public:
     Toggle (BulbulProcessor&, const juce::String& paramID, const juce::String& label, const juce::String& a11y = {});
+    void setDimmed (bool d) { setAlpha (d ? 0.45f : 1.0f); }
     void resized() override;
     void paint (juce::Graphics&) override;
 private:
@@ -188,21 +190,20 @@ private:
 };
 
 //==============================================================================
-// The partials: pitch left to right (log), level up, coloured by voice. With a sample, its
-// strip on top (energy, brightness) and the reading point. With Niches, the habitat behind.
-class SpectrumView : public juce::Component, private juce::Timer
+// The field: time left to right, frequency up (log). Each generated voice is a line at its
+// pitch, from its start to its end; the partials sounding now are dots on the "now" line.
+// Below, the density curve over its cycle and where the cycle is.
+class FieldView : public juce::Component, private juce::Timer
 {
 public:
-    explicit SpectrumView (BulbulProcessor&);
+    explicit FieldView (BulbulProcessor&);
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override;
-    void mouseDown (const juce::MouseEvent&) override;
-    void mouseDrag (const juce::MouseEvent&) override;
     int displayRate = 0;   // 0 full, 1 eco, 2 off
 private:
     void timerCallback() override;
-    float xFor (float hz, juce::Rectangle<float> r) const;
-    juce::Rectangle<float> stripArea() const;
+    float yFor (float hz, juce::Rectangle<float> r) const;
+    float window = 20.0f;
     BulbulProcessor& proc;
 };
 
@@ -218,13 +219,12 @@ private:
     BulbulProcessor& proc;
 };
 
-// The five regimes of the Syrinx, and where the voice is.
-class RegimeView : public juce::Component, private juce::Timer
+// The envelope a generated voice follows (attack, decay, sustain, hold, release).
+class EnvView : public juce::Component, private juce::Timer
 {
 public:
-    explicit RegimeView (BulbulProcessor& p) : proc (p) { setAccessible (false); startTimerHz (15); }
+    explicit EnvView (BulbulProcessor& p) : proc (p) { setAccessible (false); startTimerHz (10); }
     void paint (juce::Graphics&) override;
-    void mouseEnter (const juce::MouseEvent&) override;
 private:
     void timerCallback() override { repaint(); }
     BulbulProcessor& proc;
@@ -311,7 +311,6 @@ public:
     void openHelp();
     void closePanels();
     void showTab (int);
-    void loadDialog();
     void soundChanged();
     void showPresetMenu();
 
@@ -330,33 +329,30 @@ private:
     Settings& settings;
 
     juce::Component main;
-    XYPad pad;
-    SpectrumView spectrum;
+    FieldView field;
     RoomView room;
 
     // top bar
     juce::TextButton prevBtn { "<" }, nextBtn { ">" }, keepBtn { "KEEP" }, undoSoundBtn { "UNDO" },
-                     loadBtn { "LOAD SAMPLE" }, mutateBtn { "MUTATE" }, displayBtn { "DISPLAY" }, helpBtn { "HELP" };
+                     mutateBtn { "NEW SEED" }, displayBtn { "DISPLAY" }, helpBtn { "HELP" };
     juce::TextButton soundBtn;                         // the sound's name: opens the preset menu
 
-    // play column
-    Toggle droneT, lockSpaceT, lockPitchT;
-    Knob xK, yK, glideK, attackK, releaseK;
-    juce::TextButton backBtn { "BACK" };
-    std::array<juce::TextButton, 4> storeBtns;
+    // trigger column
+    Section trigS { "01", "TRIGGER", 3, 90, 96 };
 
     // pages
     static constexpr int kTabs = 5;
-    juce::TextButton tabSource { "SOURCE" }, tabLeash { "LEASH & LENSES" }, tabSong { "SONG & SYRINX" },
-                     tabNiche { "NICHES & LFOS" }, tabSpace { "SPACE & OUT" };
-    Section sourceS { "01", "SOURCE", 9, 92, 96 };
-    Section leashS { "02", "LEASH", 5, 100, 96 };
-    Section lensS { "03", "LENSES", 4, 100, 96 };
-    Section songS { "04", "SONG", 4, 104, 96 };
-    Section syrinxS { "05", "SYRINX", 2, 104, 96 };
-    RegimeView regime;
-    Section nicheS { "06", "NICHES", 3, 100, 96 };
-    Section lfoS { "07", "LFOS", 1, 100, 96 };
+    juce::TextButton tabPitch { "PITCH" }, tabSpec { "SPECTRUM & LENSES" }, tabEnv { "ENVELOPE & DENSITY" },
+                     tabSpace { "SPACE & OUT" }, tabLfo { "LFOS & MORPH" };
+    Section pitchS { "02", "PITCH", 6, 118, 96 };
+    Section specS { "03", "SPECTRUM", 4, 100, 96 };
+    Section lensS { "04", "LENSES", 4, 100, 96 };
+    Section envS { "05", "ENVELOPE", 3, 100, 96 };
+    EnvView envView;
+    Section densS { "06", "DENSITY OVER TIME", 4, 104, 96 };
+    Section spaceS { "07", "SPACE", 5, 100, 96 };
+    Section multiS { "08", "MULTICHANNEL / OUT", 3, 112, 96 };
+    Section lfoS { "09", "LFOS", 1, 100, 96 };
     struct LfoRow
     {
         std::unique_ptr<Toggle> on;
@@ -365,12 +361,16 @@ private:
         std::unique_ptr<LfoTrace> trace;
     };
     std::array<LfoRow, bulbul::kLfos> lfoRows;
-    Section spaceS { "08", "SPACE", 6, 100, 96 };
-    Section multiS { "09", "MULTICHANNEL / OUT", 3, 112, 96 };
+    Section morphS { "10", "MORPH", 1, 100, 96 };
+    XYPad pad;
+    Toggle lockSpaceT, lockPitchT;
+    Knob xK, yK, glideK;
+    juce::TextButton backBtn { "BACK" };
+    std::array<juce::TextButton, 4> storeBtns;
 
-    Knob* regionK = nullptr; Knob* positionK = nullptr; Knob* scanK = nullptr; Knob* rootK = nullptr;
-    Knob* pivotK = nullptr; Knob* lifeRateK = nullptr; Knob* snapK = nullptr;
-    Knob* nicheK = nullptr; Knob* nicheSensK = nullptr; Knob* intervalK = nullptr;
+    Knob* gridK = nullptr; Knob* edoK = nullptr; Knob* pivotK = nullptr; Knob* lifeRateK = nullptr;
+    Knob* cycleK = nullptr; Knob* amountK = nullptr; Knob* staggerK = nullptr; Knob* stealK = nullptr;
+    Choice* gridC = nullptr; Toggle* invertT = nullptr;
 
     DisplayPanel displayPanel;
     HelpPanel helpPanel;

@@ -1,9 +1,9 @@
-// Bulbul (Life Pass Filter) — spectral engine. Every sound is a population of partials (sine
-// oscillators). Each partial has its own pitch, level and place in the room, and its own
-// behaviour: the Leash lets it wander, leap and escape; lenses bend the whole spectrum;
-// Song sings bird-like phrases; Syrinx couples two voices through the non-linear regimes of
-// animal voices; Niches make the partials sing where the input leaves room.
-// Output from stereo to 20 channels. Original implementation. Header-only.
+// Bulbul (Life Pass Filter) — a spectral generator. A clock (synced to the project, or free
+// with an average rate from 30 a second down to one every 17 minutes) releases voices; each
+// voice is a small spectrum of partials on a pitch drawn from a scale, shaped by its own
+// envelope, and every partial has its own place in the room. Density follows a slow curve
+// (Dawn, Swell, Dusk) with registers waking in turn (Stagger). Lock turns chance into a loop.
+// Output from stereo to 20 channels; the events also go out as MIDI. Original implementation.
 #pragma once
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -12,50 +12,51 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
-#include <memory>
 #include <vector>
 #include "Spatial.h"
-#include "SpectralModel.h"
+#include "Scales.h"
 
 namespace bulbul
 {
 constexpr int kPartials = 128;
 constexpr int kFlocks   = 9;                                   // frequency bands, for stems
-constexpr int kVoices   = 8;
+constexpr int kMaxVoices = 16;
+constexpr int kBlocks   = kMaxVoices + 1;                      // one spare block for a voice fading out
 constexpr int kLfos     = 4;
-constexpr int kMaxOut   = 20;                                  // mix 1-2 + nine band pairs
-constexpr int kControl  = 32;                                  // samples per control tick
-constexpr int kStemsChoice      = Spatial::numOutputChoices;   // mix on 1-2 + band stems on 3-20
-constexpr int kPerChannelChoice = kStemsChoice + 1;            // one band per channel (9 ch)
+constexpr int kMaxOut   = 20;
+constexpr int kControl  = 32;
+constexpr int kMaxSteps = 64;
+constexpr int kStemsChoice      = Spatial::numOutputChoices;
+constexpr int kPerChannelChoice = kStemsChoice + 1;
 constexpr int kNumOutputChoices = kStemsChoice + 2;
 constexpr int kSineSize = 4096;
+constexpr int kEventLog = 96;
+constexpr float kReleaseInfinite = 60.0f;                      // release at or above: never fades
 
-enum Source    { SrcSeries = 0, SrcSample, SrcLive };
-enum KeyMode   { KeyTranspose = 0, KeyRegion, KeyFixed };
-enum Tuning    { TuneFree = 0, Tune12, TuneJust, TunePenta, TuneWhole, TuneHarmonic };
-enum SongStyle { StyleMixed = 0, StyleNightingale, StyleTrills, StyleWhistles, StyleChirps, StyleInsects };
-enum NicheMode { NicheOff = 0, NicheDuck, NicheSeek, NichePolite };
-enum PlaceBy   { PlaceFrequency = 0, PlaceRank, PlaceBands, PlaceRandom, PlaceVoice };
-enum Height    { HFlat = 0, HDome, HPitch, HSphere };
-enum LfoShape  { LSine = 0, LTriangle, LSaw, LSquare, LSampleHold, LSmooth };
-enum LfoDest   { DLeash = 0, DTilt, DStretch, DShift, DMirror, DShuffle, DCrush, DAir, DSong, DSyrinx,
-                 DSpread, DOrbit, DSwarm, DPosition, DPitch, DNiche, DNumDests };
+enum Clock    { ClockSync = 0, ClockFree };
+enum Shape    { ShapeSteady = 0, ShapeDawn, ShapeSwell, ShapeDusk };
+enum PlaceBy  { PlaceFrequency = 0, PlaceRank, PlaceBands, PlaceRandom, PlaceVoice };
+enum Height   { HFlat = 0, HDome, HPitch, HSphere };
+enum LfoShape { LSine = 0, LTriangle, LSaw, LSquare, LSampleHold, LSmooth };
+enum LfoDest  { DDensity = 0, DPitch, DTilt, DStretch, DAir, DTune, DShimmer, DVary, DMirror, DShuffle, DCrush,
+                DSpread, DOrbit, DSwarm, DStagger, DLock, DNumDests };
 
-inline juce::StringArray sourceNames()    { return { "Series", "Sample", "Live input" }; }
-inline juce::StringArray keyModeNames()   { return { "Transpose", "Region", "Fixed" }; }
-inline juce::StringArray tuningNames()    { return { "Free", "12-TET", "Just", "Pentatonic", "Whole tone", "Harmonic" }; }
+inline juce::StringArray clockNames()     { return { "Sync to project", "Free" }; }
+inline juce::StringArray gridNames()      { return { "1/32", "1/16", "1/8", "1/4", "1/2", "1 bar" }; }
+inline double gridBeats (int i)           { static const double b[] = { 0.125, 0.25, 0.5, 1.0, 2.0, 4.0 }; return b[juce::jlimit (0, 5, i)]; }
+inline juce::StringArray stepsNames()     { return { "4", "8", "16", "32", "64" }; }
+inline int stepsCount (int i)             { static const int s[] = { 4, 8, 16, 32, 64 }; return s[juce::jlimit (0, 4, i)]; }
+inline juce::StringArray shapeNames()     { return { "Steady", "Dawn", "Swell", "Dusk" }; }
+inline juce::StringArray rootNames()      { return { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }; }
 inline juce::StringArray lifeRuleNames()  { return { "Rule 30", "Rule 90", "Rule 110", "Rule 150", "Rule 184" }; }
-inline juce::StringArray songStyleNames() { return { "Mixed", "Nightingale", "Trills", "Whistles", "Chirps", "Insects" }; }
-inline juce::StringArray nicheModeNames() { return { "Off", "Duck", "Seek", "Polite" }; }
 inline juce::StringArray placeByNames()   { return { "Frequency", "Rank", "Bands", "Random", "Voice" }; }
 inline juce::StringArray heightNames()    { return { "Flat", "Dome", "Pitch", "Sphere" }; }
 inline juce::StringArray lfoShapeNames()  { return { "sine", "triangle", "saw", "square", "s/h", "smooth" }; }
 inline juce::StringArray lfoDestNames()
 {
-    return { "Leash", "Tilt", "Stretch", "Shift", "Mirror", "Shuffle", "Crush", "Air", "Song", "Syrinx",
-             "Spread", "Orbit", "Swarm", "Position", "Pitch", "Niche" };
+    return { "Density", "Pitch", "Tilt", "Stretch", "Air", "Tune", "Shimmer", "Vary", "Mirror", "Shuffle", "Crush",
+             "Spread", "Orbit", "Swarm", "Stagger", "Lock" };
 }
-inline juce::StringArray regimeNames()    { return { "Off", "Two voices", "Subharmonics", "Biphonation", "Chaos" }; }
 inline juce::StringArray outputNames()
 {
     juce::StringArray a;
@@ -82,40 +83,62 @@ inline float hash01 (int a, int b, int salt)
     return (float) (hash32 ((uint32_t) a * 0x9E3779B9U ^ hash32 ((uint32_t) b * 0x85ebca6bU + (uint32_t) salt * 0xc2b2ae35U)) >> 8)
            * (1.0f / 16777216.0f);
 }
-inline float bandFromHz (float hz)     // 0..kFlocks-1, log spaced from 50 Hz to 12.8 kHz
+inline float bandFromHz (float hz)
 {
     if (hz <= 50.0f) return 0.0f;
     return juce::jlimit (0.0f, (float) kFlocks - 0.001f, std::log2 (hz / 50.0f) / 8.0f * (float) kFlocks);
 }
+inline float shapeValue (int shape, float u)
+{
+    u = juce::jlimit (0.0f, 1.0f, u);
+    switch (shape)
+    {
+        case ShapeDawn:  return std::pow (u, 1.6f);
+        case ShapeSwell: return std::sin (juce::MathConstants<float>::pi * u);
+        case ShapeDusk:  return std::pow (1.0f - u, 1.6f);
+        default:         return 1.0f;
+    }
+}
+// Density (events per second) as text: "2.5 / s", "1 every 17 min"
+inline juce::String densityText (double hz)
+{
+    if (hz >= 10.0) return juce::String (juce::roundToInt (hz)) + " / s";
+    if (hz >= 1.0) return juce::String (hz, 1) + " / s";
+    const double t = 1.0 / juce::jmax (1.0e-6, hz);
+    if (t < 10.0) return "1 every " + juce::String (t, 1) + " s";
+    if (t < 60.0) return "1 every " + juce::String (juce::roundToInt (t)) + " s";
+    if (t < 600.0) return "1 every " + juce::String (t / 60.0, 1) + " min";
+    return "1 every " + juce::String (juce::roundToInt (t / 60.0)) + " min";
+}
 
 //==============================================================================
-// Everything that glides (Glide time) is a float in here.
 struct Glide
 {
-    float partials = 32, tilt = -6, oddEven = 0, stretch = 0, shift = 0, air = 0, bloom = 0;
-    float position = 0, scan = 1, transpose = 0, regionWidth = 6;
-    float leash = 0, drift = 1, leaps = 1, flicker = 1, wander = 1, snap = 0;
-    float mirror = 0, pivot = 1000, fold = 20000, shuffle = 0, crush = 0, life = 0, lifeRate = 4;
-    float song = 0, songRate = 1, songRange = 7, chorus = 0;
-    float syrinx = 0, interval = 7;
-    float niche = 0, nicheSens = 0.5f;
-    float spread = 0.7f, swarm = 0, orbit = 0, roomSize = 10, doppler = 0, scatter = 0;
+    float density = 0.5f, burst = 0, turns = 0, stagger = 0, amount = 0.8f, lock = 0;
+    float low = 48, high = 84, leap = 0, octaves = 0, detune = 0, glideMs = 0;
+    float partials = 24, tilt = -6, stretch = 0, oddEven = 0, air = 0, tune = 0, shimmer = 0, vary = 0.3f;
+    float mirror = 0, pivot = 800, fold = 20000, shuffle = 0, crush = 0, life = 0, lifeRate = 4;
+    float spread = 0.8f, swarm = 0, orbit = 0, roomSize = 12, doppler = 0, scatter = 0;
     float lfoRate[kLfos] {}, lfoDepth[kLfos] {};
 };
 
 struct Params
 {
     Glide g;
-    int  source = SrcSeries, keyMode = KeyTranspose, tuning = TuneFree, lifeRule = 2, songStyle = StyleMixed;
-    int  nicheMode = NicheOff, placeBy = PlaceFrequency, height = HFlat, output = 0, voices = 4, seed = 1;
-    int  droneNote = 48, root = 60, bendRange = 2;
-    bool drone = true, songSync = false, orbitByPitch = false, dopplerWild = false;
-    bool frontCentre = false, useCentre = true, lfe = false;
-    float attack = 0.05f, release = 1.0f, glide = 0.3f, porta = 0.0f, outDb = 0.0f;
+    int  clock = ClockSync, grid = 1, steps = 1, shape = ShapeSteady, root = 2, scale = 3, edo = 19, voices = 6, seed = 1;
+    int  lifeRule = 2, placeBy = PlaceFrequency, height = HFlat, output = 0, midiChannel = 1;
+    float cycleBars = 16.0f, attack = 0.5f, decay = 0.8f, sustain = 0.6f, hold = 1.5f, release = 3.0f, envVary = 0.2f, stealFade = 2.0f;
+    float outDb = 0.0f, glide = 0.3f;
+    bool startNote = true, invert = false, weightRoot = true, densNotes = true, densPartials = true, midiOut = true, keysRoot = true;
+    bool orbitByPitch = false, dopplerWild = false, frontCentre = false, useCentre = true, lfe = false;
     bool lfoOn[kLfos] {};
     int  lfoShape[kLfos] {}, lfoDest[kLfos] {};
-    double bpm = 120.0;
+    // host
+    double bpm = 120.0, ppq = 0.0;
+    bool playing = true, hasHostClock = false;
 };
+
+struct EventRecord { float t0 = -1, t1 = -1, hz = 0, reg = 0; int partials = 0, voice = 0; };
 
 //==============================================================================
 class Engine
@@ -131,62 +154,31 @@ public:
         for (auto& v : viewEl) v.store (0.0f);
         for (auto& v : viewDist) v.store (1.0f);
         for (auto& v : viewVoice) v.store (-1);
-        for (auto& v : viewHabitat) v.store (0.0f);
         for (auto& v : viewLfo) v.store (0.0f);
+        for (auto& e : log) { e.t0.store (-1.0f); e.t1.store (-1.0f); e.hz.store (0.0f); e.reg.store (0.0f); e.partials.store (0); e.voice.store (0); }
     }
 
     void prepare (double sampleRate, int)
     {
         sr = sampleRate > 0 ? sampleRate : 48000.0;
-        live.prepare (sr);
         for (auto& v : voices) v = {};
-        for (auto& p : parts) { p.amp = p.dAmp = 0.0f; p.inc = p.dInc = 0.0f; for (auto& g : p.g) g = 0.0f; for (auto& g : p.dg) g = 0.0f; p.placed = false; }
+        for (auto& pt : parts) { pt.amp = pt.dAmp = 0.0f; pt.inc = pt.dInc = 0.0f; for (auto& g : pt.g) g = 0.0f; for (auto& g : pt.dg) g = 0.0f; pt.placed = false; }
         snapNext = true;
         tickCounter = 0;
+        wasRunning = false;
+        time = 0.0;
         reseed (lastSeed);
     }
 
-    // Message thread: a newly analysed sample.
-    void setModel (std::unique_ptr<SpectralModel> m)
-    {
-        std::unique_ptr<SpectralModel> old;
-        {
-            const juce::SpinLock::ScopedLockType sl (modelLock);
-            old = std::move (model);
-            model = std::move (m);
-            playhead = 0.0;
-        }
-        hasSample.store (model != nullptr);
-    }
-    const SpectralModel* currentModel() const { return model.get(); }   // message thread only (it owns swaps)
-
     //--------------------------------------------------------------------------
-    void process (juce::AudioBuffer<float>& io, int inputChannels, const juce::MidiBuffer& midi, const Params& p)
+    void process (juce::AudioBuffer<float>& io, const juce::MidiBuffer& midiIn, juce::MidiBuffer& midiOut, const Params& p)
     {
         const int n = io.getNumSamples();
         const int nch = io.getNumChannels();
-
-        // the live input: analysed (Live source, Niches), never passed through
-        const bool wantInput = (p.source == SrcLive || p.nicheMode != NicheOff) && inputChannels > 0;
-        inputActive = wantInput;
-        if (wantInput)
-        {
-            float inPk = 0.0f;
-            for (int i = 0; i < n; ++i)
-            {
-                float x = 0.0f;
-                for (int c = 0; c < inputChannels && c < nch; ++c) x += io.getSample (c, i);
-                x /= (float) inputChannels;
-                inPk = juce::jmax (inPk, std::abs (x));
-                live.push (x);
-            }
-            viewInput.store (juce::jmax (inPk, viewInput.load() * 0.9f));
-        }
         io.clear();
+        midiOutBuf = &midiOut;
 
         if (p.seed != lastSeed) reseed (p.seed);
-
-        // output format
         if (p.output != lastOutput || p.frontCentre != lastFront || p.useCentre != lastCentre || p.lfe != lastLfe)
         {
             lastOutput = p.output; lastFront = p.frontCentre; lastCentre = p.useCentre; lastLfe = p.lfe;
@@ -196,33 +188,31 @@ public:
         format = (! stems && ! perCh) ? Spatial::formatFor (p.output, p.frontCentre, p.useCentre, p.lfe) : Spatial::formatFor (0, false);
         const int fmtCh = stems ? 20 : perCh ? 9 : format.channels;
         nOut = juce::jlimit (1, kMaxOut, juce::jmin (fmtCh, nch));
-        lfeCh = (! stems && ! perCh && format.kind == Spatial::Kind::surround && format.lfe && format.layout != nullptr)
-                    ? format.layout->lfeChannel : -1;
+        lfeCh = (! stems && ! perCh && format.kind == Spatial::Kind::surround && format.lfe && format.layout != nullptr) ? format.layout->lfeChannel : -1;
         viewOutChannels.store (fmtCh);
         viewTrackChannels.store (nch);
 
-        const juce::SpinLock::ScopedTryLockType sl (modelLock);
-        activeModel = sl.isLocked() ? model.get() : nullptr;
-
-        auto midiIt = midi.begin();
+        blockPpq = p.ppq;
+        blockStartTime = time;
+        auto midiIt = midiIn.begin();
         int i = 0;
         while (i < n)
         {
             if (tickCounter <= 0)
             {
-                while (midiIt != midi.end() && (*midiIt).samplePosition <= i) { handleMidi ((*midiIt).getMessage(), p); ++midiIt; }
-                controlTick (p);
+                while (midiIt != midiIn.end() && (*midiIt).samplePosition <= i) { handleMidi ((*midiIt).getMessage(), p, i); ++midiIt; }
+                controlTick (p, i);
                 tickCounter = kControl;
             }
             const int len = juce::jmin (tickCounter, n - i);
             render (io, i, len);
             tickCounter -= len;
             i += len;
+            time += (double) len / sr;
         }
-        while (midiIt != midi.end()) { handleMidi ((*midiIt).getMessage(), p); ++midiIt; }
-        activeModel = nullptr;
+        while (midiIt != midiIn.end()) { handleMidi ((*midiIt).getMessage(), p, n - 1); ++midiIt; }
+        midiOutBuf = nullptr;
 
-        // output gain, LFE low-pass, safety limiter
         const float outGain = p.outDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (p.outDb);
         const float lfeA = (float) (1.0 - std::exp (-juce::MathConstants<double>::twoPi * 120.0 / sr));
         float* out[kMaxOut] {};
@@ -245,216 +235,232 @@ public:
         }
         viewLimiting.store (limGain < 0.95f);
         viewPeak.store (peakOut);
+        viewTime.store ((float) time);
     }
 
-    //--------------------------------------------------------------------------
-    // Display state (written by the audio thread, read by the editor)
+    // Display state
     std::array<std::atomic<float>, kPartials> viewFreq, viewAmp, viewAz, viewEl, viewDist;
     std::array<std::atomic<int>, kPartials>   viewVoice;
-    std::array<std::atomic<float>, kBands>    viewHabitat;
     std::array<std::atomic<float>, kLfos>     viewLfo;
-    std::atomic<float> viewPlayhead { 0 }, viewLeash { 0 }, viewSyrinx { 0 }, viewSong { 0 }, viewInput { 0 }, viewPeak { 0 };
-    std::atomic<int>   viewRegime { 0 }, viewActive { 0 }, viewNote { -1 }, viewOutChannels { 2 }, viewTrackChannels { 2 };
-    std::atomic<bool>  viewLimiting { false }, hasSample { false }, viewSinging { false };
-    bool inputActive = false;
+    struct LogEntry { std::atomic<float> t0, t1, hz, reg; std::atomic<int> partials, voice; };
+    std::array<LogEntry, kEventLog> log;
+    std::atomic<int>   logHead { 0 }, viewActive { 0 }, viewVoices { 0 }, viewOutChannels { 2 }, viewTrackChannels { 2 }, viewEvents { 0 };
+    std::atomic<float> viewTime { 0 }, viewCycle { 0 }, viewRate { 0 }, viewCurve { 1 }, viewPeak { 0 }, viewLow { 50 }, viewHigh { 2000 };
+    std::atomic<bool>  viewLimiting { false }, viewRunning { false };
+    std::atomic<bool>  restartRequest { false };     // a new sound: start with a note again
 
 private:
-    //--------------------------------------------------------------------------
     struct Rng
     {
         uint32_t s = 1;
         uint32_t next() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
-        float uni() { return (float) (next() >> 8) * (1.0f / 16777216.0f); }     // 0..1
+        float uni() { return (float) (next() >> 8) * (1.0f / 16777216.0f); }
         float bi()  { return uni() * 2.0f - 1.0f; }
         float gauss() { const float u = juce::jmax (1e-7f, uni()), v = uni(); return std::sqrt (-2.0f * std::log (u)) * std::cos (6.2831853f * v); }
     };
 
     struct Partial
     {
-        // audio rate (stepped in render)
         uint32_t phase = 0;
         float inc = 0, dInc = 0, amp = 0, dAmp = 0;
         float g[kMaxOut] {}, dg[kMaxOut] {};
         float noise = 0, noiseA = 0.01f, air = 0;
         uint32_t nrng = 1;
-        // behaviour
         Rng rng;
-        float drift = 0, leap = 0, leapTarget = 0, esc = 0, escTarget = 0, escFade = 1;
-        float flick = 1, flickA = 1, flickB = 1, flickT = 1, flickPeriod = 0.2f;
-        float niche = 0, dop = 1, prevDist = -1, vr = 0, bandSm = 0;
-        float x = 0, y = 1, z = 0, vx = 0, vy = 0, vz = 0;       // place in the room (unit sphere)
+        float shGate = 1, shT = 0; bool shOn = true;
+        float dop = 1, prevDist = -1, vr = 0, bandSm = 0;
+        float x = 0, y = 1, z = 0, vx = 0, vy = 0, vz = 0;
         float freqOut = 0, ampOut = 0;
         bool  placed = false;
-        float stretchK = 0;                                      // fixed per partial and seed
     };
 
+    enum VState { VIdle = 0, VOn, VReleased, VFading };
     struct Voice
     {
-        bool  on = false, gate = false, drone = false;
-        int   note = 60;
-        float vel = 1, env = 0, f0 = 261.63f, f0Target = 261.63f, age = 0, bend = 0;
-        uint32_t order = 0;
-        // syrinx
-        float beatPh = 0, chaosX = 0.4f, chaosJump = 0, chaosJumpT = 0, chaosClock = 0;
+        int state = VIdle, nPart = 0, midiNote = -1, logIdx = -1;
+        float f0 = 220, f0From = 220, f0Cur = 220, vel = 1, env = 0, age = 0, reg = 0;
+        float A = 0.5f, D = 0.8f, S = 0.6f, R = 3, hold = 1.5f, tiltV = -6, stretchV = 0;
+        uint32_t seed = 1, order = 0;
     };
 
-    struct Singer   // bird-like phrases: syllables repeated in motifs, then rests
+    // One step of the Lock loop: every random draw an event needs.
+    struct Slot
     {
-        int   type = 0, motif = 0, repeatsLeft = 0, motifLeft = 0;
-        float t = 0, dur = 0.2f, gap = 0.05f, p0 = 0, p1 = 0, rate = 20, depth = 2;
-        bool  resting = true;
-        float semis = 0, gate = 0;
-        struct Syl { int type; float dur, p0, p1, rate, depth; int repeats; };
-        std::array<Syl, 3> motifs {};
-        Rng rng;
+        bool init = false;
+        float uFire = 0, uAccept = 0, uTurns = 0, eWait = 1, pitchFrac = 0, uVel = 0, uA = 0, uD = 0, uR = 0, uH = 0, uN = 0, uTilt = 0, uStretch = 0;
+        int octShift = 0; float detune = 0; uint32_t seed = 1;
     };
 
     //--------------------------------------------------------------------------
     void reseed (int seed)
     {
         lastSeed = seed;
+        rng.s = hash32 ((uint32_t) seed * 2654435761u + 7u) | 1u;
         for (int j = 0; j < kPartials; ++j)
         {
             auto& pt = parts[(size_t) j];
             pt.rng.s = hash32 ((uint32_t) seed * 7919u + (uint32_t) j * 104729u + 17u) | 1u;
             pt.nrng = hash32 ((uint32_t) j * 2654435761u + (uint32_t) seed) | 1u;
-            pt.stretchK = hash01 (seed, j, 5) * 2.0f - 1.0f;
-            pt.drift = pt.leap = pt.leapTarget = pt.esc = pt.escTarget = 0.0f;
         }
-        for (int k = 0; k < kFlocks; ++k)
-        {
-            singers[(size_t) k] = {};
-            singers[(size_t) k].rng.s = hash32 ((uint32_t) seed * 31u + (uint32_t) k * 977u + 3u) | 1u;
-            singers[(size_t) k].t = 0.0f; singers[(size_t) k].dur = 0.2f + 0.3f * (float) k / kFlocks;
-        }
-        // shuffle permutation (per rank)
         for (int k = 0; k < kPartials; ++k) perm[(size_t) k] = k;
         Rng r; r.s = hash32 ((uint32_t) seed + 99u) | 1u;
         for (int k = kPartials - 1; k > 0; --k) std::swap (perm[(size_t) k], perm[(size_t) (r.next() % (uint32_t) (k + 1))]);
-        // cellular automaton starting row
         for (int k = 0; k < kPartials; ++k) cells[(size_t) k] = hash01 (seed, k, 77) < 0.5f ? 1 : 0;
+        for (auto& s : slots) s.init = false;
         lifePhase = 0.0f;
         lfoRng.s = hash32 ((uint32_t) seed + 1234u) | 1u;
         lifeRng.s = hash32 ((uint32_t) seed + 4321u) | 1u;
+        prevIdx = -1;
+        units = -1.0;
     }
 
     //--------------------------------------------------------------------------
-    void handleMidi (const juce::MidiMessage& m, const Params& p)
+    void handleMidi (const juce::MidiMessage& m, const Params& p, int pos)
     {
+        juce::ignoreUnused (pos);
         if (m.isNoteOn())
         {
-            const int note = m.getNoteNumber();
-            heldOrder.push_back (note);
-            lastNote = note;
-            viewNote.store (note);
-            const int maxV = juce::jlimit (1, kVoices, p.voices);
-            // Drone: voice 0 follows the last note
-            if (p.drone && (maxV == 1 || countGated() == 0))
-            {
-                auto& v = voices[0];
-                startVoice (v, note, m.getFloatVelocity(), p, ! v.on);
-                v.drone = true;
-                return;
-            }
-            int best = -1;
-            for (int k = 0; k < maxV; ++k) if (! voices[(size_t) k].on) { best = k; break; }
-            if (best < 0)
-            {
-                uint32_t oldest = 0xffffffffu;
-                for (int k = 0; k < maxV; ++k)
-                    if (! voices[(size_t) k].drone && voices[(size_t) k].order < oldest) { oldest = voices[(size_t) k].order; best = k; }
-                if (best < 0) best = 0;
-            }
-            startVoice (voices[(size_t) best], note, m.getFloatVelocity(), p, ! voices[(size_t) best].on);
+            if (p.keysRoot) rootOverride = m.getNoteNumber() % 12;
         }
-        else if (m.isNoteOff())
-        {
-            const int note = m.getNoteNumber();
-            heldOrder.erase (std::remove (heldOrder.begin(), heldOrder.end(), note), heldOrder.end());
-            for (auto& v : voices)
-                if (v.on && v.gate && v.note == note && ! v.drone) v.gate = false;
-            if (heldOrder.empty()) viewNote.store (-1);
-        }
-        else if (m.isAllNotesOff() || m.isAllSoundOff())
-        {
-            heldOrder.clear();
-            for (auto& v : voices) if (! v.drone) v.gate = false;
-        }
-        else if (m.isPitchWheel())
-            bend = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * (float) p.bendRange;
         else if (m.isController() && m.getControllerNumber() == 1)
             modWheel = (float) m.getControllerValue() / 127.0f;
-        else if (m.isChannelPressure())
-            pressure = (float) m.getChannelPressureValue() / 127.0f;
-        else if (m.isAftertouch())
-            pressure = (float) m.getAfterTouchValue() / 127.0f;
+        else if (m.isPitchWheel())
+            bend = (float) (m.getPitchWheelValue() - 8192) / 8192.0f * 2.0f;
     }
 
-    int countGated() const { int c = 0; for (auto& v : voices) if (v.on && v.gate && ! v.drone) ++c; return c; }
-
-    void startVoice (Voice& v, int note, float vel, const Params& p, bool fresh)
+    void sendMidi (const juce::MidiMessage& m, int pos)
     {
-        v.note = note;
-        v.vel = 0.35f + 0.65f * vel;
-        v.gate = true;
-        v.f0Target = noteHz (note, p);
-        if (fresh || p.porta <= 0.0005f) v.f0 = v.f0Target;
-        if (fresh) { v.env = 0.0f; v.age = 0.0f; }
-        v.on = true;
-        v.order = ++voiceClock;
-    }
-
-    float noteHz (int note, const Params& p) const
-    {
-        const float semis = (float) (note - 69) + cur.transpose;
-        if (p.source == SrcSeries) return 440.0f * std::pow (2.0f, semis / 12.0f);
-        return std::pow (2.0f, ((float) (note - p.root) + cur.transpose) / 12.0f);   // a ratio for Sample / Live
+        if (midiOutBuf != nullptr) midiOutBuf->addEvent (m, pos);
     }
 
     //--------------------------------------------------------------------------
-    // Control tick: everything is decided here, then render() ramps to it.
-    void controlTick (const Params& p)
+    // The pitches a voice may take: every scale step between Low and High.
+    void rebuildPitches (const Params& p)
+    {
+        const int root = rootOverride >= 0 ? rootOverride : p.root;
+        const float lo = juce::jmin (cur.low, cur.high), hi = juce::jmax (cur.low, cur.high) + 0.001f;
+        const int scaleIdx = juce::jlimit (0, (int) scales().size() - 1, p.scale);
+        const uint32_t key = (uint32_t) root * 131u + (uint32_t) scaleIdx * 7919u + (uint32_t) p.edo * 31u + (p.invert ? 1u : 0u)
+                             + (uint32_t) std::lround (lo * 10.0f) * 65537u + (uint32_t) std::lround (hi * 10.0f) * 257u + (p.weightRoot ? 2u : 0u);
+        if (key == pitchKey && ! pitchList.empty()) return;
+        pitchKey = key;
+        const auto& def = scales()[(size_t) scaleIdx];
+        freePitch = def.kind == 2;
+        steps = stepsFor (def, p.edo, p.invert, period);
+        rootHz = 440.0 * std::pow (2.0, (root - 9) / 12.0) / 16.0;        // the root, five octaves under A4's octave
+        lowHz = 440.0 * std::pow (2.0, (lo - 69.0) / 12.0);
+        highHz = 440.0 * std::pow (2.0, (hi - 69.0) / 12.0);
+        viewLow.store ((float) lowHz); viewHigh.store ((float) highHz);
+        pitchList.clear(); pitchWeight.clear();
+        if (freePitch || steps.empty()) return;
+        for (int oct = 0; oct < 30; ++oct)
+            for (double c : steps)
+            {
+                const double f = rootHz * std::pow (2.0, (oct * period + c) / 1200.0);
+                if (f < lowHz - 0.01 || f > highHz + 0.01) continue;
+                pitchList.push_back ((float) f);
+                const bool isRoot = std::abs (c) < 1.0, isFifth = std::abs (c - 702.0) < 25.0;
+                pitchWeight.push_back (p.weightRoot ? (isRoot ? 2.5f : isFifth ? 1.6f : 1.0f) : 1.0f);
+            }
+        if (pitchList.empty()) { pitchList.push_back ((float) lowHz); pitchWeight.push_back (1.0f); }
+    }
+
+    float nearestScaleHz (float f) const
+    {
+        if (freePitch || steps.empty()) return f;
+        const double rel = 1200.0 * std::log2 ((double) f / rootHz);
+        const double k = std::floor (rel / period);
+        const double in = rel - k * period;
+        double best = 0.0, bd = 1.0e9;
+        for (double c : steps) { const double d = std::abs (in - c); if (d < bd) { bd = d; best = c; } }
+        if (std::abs (in - period) < bd) best = period;
+        return (float) (rootHz * std::pow (2.0, (k * period + best) / 1200.0));
+    }
+
+    //--------------------------------------------------------------------------
+    void regenerate (Slot& s, const Params& p)
+    {
+        s.init = true;
+        s.uFire = rng.uni(); s.uAccept = rng.uni(); s.uTurns = rng.uni();
+        s.eWait = -std::log (juce::jmax (1.0e-6f, rng.uni()));
+        s.uVel = rng.uni(); s.uA = rng.bi(); s.uD = rng.bi(); s.uR = rng.bi(); s.uH = rng.bi(); s.uN = rng.bi();
+        s.uTilt = rng.bi(); s.uStretch = rng.bi();
+        s.seed = rng.next() | 1u;
+        s.detune = rng.bi() * cur.detune;
+        s.octShift = 0;
+        const int oct = (int) std::lround (cur.octaves);
+        if (oct > 0 && rng.uni() < 0.3f) s.octShift = (1 + (int) (rng.uni() * (float) oct * 0.999f)) * (rng.uni() < 0.5f ? -1 : 1);
+
+        // pitch: drawn now, kept as a position in the range so a locked loop replays it exactly
+        if (freePitch || pitchList.empty())
+        {
+            const float lastF = prevFrac;
+            float u = rng.uni();
+            if (cur.leap > 0.5f && lastF >= 0.0f) u = juce::jlimit (0.0f, 1.0f, lastF + rng.bi() * cur.leap / 48.0f);
+            s.pitchFrac = u;
+            prevFrac = u;
+        }
+        else
+        {
+            const int n = (int) pitchList.size();
+            int idx;
+            if (cur.leap > 0.5f && prevIdx >= 0 && prevIdx < n)
+            {
+                const int l = (int) std::lround (cur.leap);
+                idx = prevIdx + (int) std::lround (rng.bi() * (float) l);
+                if (idx < 0) idx = -idx;
+                if (idx >= n) idx = 2 * (n - 1) - idx;
+                idx = juce::jlimit (0, n - 1, idx);
+            }
+            else
+            {
+                float tot = 0.0f; for (float w : pitchWeight) tot += w;
+                float r = rng.uni() * tot; idx = 0;
+                for (int k = 0; k < n; ++k) { r -= pitchWeight[(size_t) k]; if (r <= 0.0f) { idx = k; break; } }
+            }
+            prevIdx = idx;
+            s.pitchFrac = ((float) idx + 0.5f) / (float) n;
+        }
+        juce::ignoreUnused (p);
+    }
+
+    Slot& slotFor (int index, const Params& p, float lockE)
+    {
+        auto& s = slots[(size_t) (index % kMaxSteps)];
+        if (! s.init || rng.uni() >= lockE) regenerate (s, p);
+        return s;
+    }
+
+    float pitchOf (const Slot& s) const
+    {
+        float f;
+        if (freePitch || pitchList.empty()) f = (float) (lowHz * std::pow (highHz / lowHz, (double) s.pitchFrac));
+        else f = pitchList[(size_t) juce::jlimit (0, (int) pitchList.size() - 1, (int) (s.pitchFrac * (float) pitchList.size()))];
+        return f * std::pow (2.0f, (float) s.octShift + s.detune / 1200.0f);
+    }
+
+    // The density curve at the cycle position, for a voice of register r (0 low .. 1 high)
+    float curveAt (const Params& p, float u, float r, float staggerE) const
+    {
+        const float shifted = u + 0.8f * staggerE * (r - 0.5f);
+        return 1.0f - cur.amount + cur.amount * shapeValue (p.shape, shifted);
+    }
+
+    //--------------------------------------------------------------------------
+    void controlTick (const Params& p, int pos)
     {
         const float dt = (float) kControl / (float) sr;
-
-        // glide every continuous setting
         {
             const float a = snapNext ? 1.0f : 1.0f - std::exp (-dt / juce::jmax (0.02f, p.glide));
             const float* src = reinterpret_cast<const float*> (&p.g);
             float* dst = reinterpret_cast<float*> (&cur);
             for (size_t k = 0; k < sizeof (Glide) / sizeof (float); ++k) dst[k] += (src[k] - dst[k]) * a;
-            if (std::abs (p.g.position - lastPosition) > 1e-4f || snapNext)
-            {
-                lastPosition = p.g.position;
-                if (activeModel != nullptr) playhead = (double) p.g.position * activeModel->frames;
-            }
+            cur.density = p.g.density;     // density acts at once (it spans 4 decades)
             snapNext = false;
         }
+        rebuildPitches (p);
 
-        // drone voice
-        const int maxV = juce::jlimit (1, kVoices, p.voices);
-        if (p.drone)
-        {
-            auto& v = voices[0];
-            if (! v.on || ! v.drone)
-            {
-                const int note = lastNote >= 0 ? lastNote : p.droneNote;
-                startVoice (v, note, 0.8f, p, ! v.on);
-                v.drone = true;
-            }
-            v.gate = true;
-        }
-        else if (voices[0].drone) { voices[0].drone = false; voices[0].gate = heldNotesContain (voices[0].note); }
-        if (p.source == SrcLive)
-        {
-            // an effect: always open, notes transpose it
-            auto& v = voices[0];
-            if (! v.on) startVoice (v, lastNote >= 0 ? lastNote : p.root, 0.8f, p, true);
-            v.gate = true; v.drone = true;
-        }
-        for (int k = maxV; k < kVoices; ++k) if (voices[(size_t) k].on && voices[(size_t) k].gate) voices[(size_t) k].gate = false;
-
-        // LFOs and performance controls on top of the settings
+        // LFOs
         float mod[DNumDests] {};
         for (int l = 0; l < kLfos; ++l)
         {
@@ -477,278 +483,223 @@ private:
             viewLfo[(size_t) l].store (v);
             mod[juce::jlimit (0, DNumDests - 1, p.lfoDest[l])] += v * cur.lfoDepth[l];
         }
-        const float leashE   = juce::jlimit (0.0f, 1.0f, cur.leash + mod[DLeash] + modWheel);
+        const float staggerE = juce::jlimit (-1.0f, 1.0f, cur.stagger + mod[DStagger]);
+        const float lockE    = juce::jlimit (0.0f, 1.0f, cur.lock + mod[DLock]);
         const float tiltE    = cur.tilt + mod[DTilt] * 12.0f;
         const float stretchE = juce::jlimit (-1.0f, 1.0f, cur.stretch + mod[DStretch]);
-        const float shiftE   = cur.shift + mod[DShift] * 500.0f;
+        const float airE     = juce::jlimit (0.0f, 1.0f, cur.air + mod[DAir]);
+        const float tuneE    = juce::jlimit (0.0f, 1.0f, cur.tune + mod[DTune]);
+        const float shimmerE = juce::jlimit (0.0f, 1.0f, cur.shimmer + mod[DShimmer]);
+        const float varyE    = juce::jlimit (0.0f, 1.0f, cur.vary + mod[DVary]);
         const float mirrorE  = juce::jlimit (0.0f, 1.0f, cur.mirror + mod[DMirror]);
         const float shuffleE = juce::jlimit (0.0f, 1.0f, cur.shuffle + mod[DShuffle]);
         const float crushE   = juce::jlimit (0.0f, 1.0f, cur.crush + mod[DCrush]);
-        const float airE     = juce::jlimit (0.0f, 1.0f, cur.air + mod[DAir]);
-        const float songE    = juce::jlimit (0.0f, 1.0f, cur.song + mod[DSong]);
-        const float syrinxE  = juce::jlimit (0.0f, 1.0f, cur.syrinx + mod[DSyrinx] + pressure);
         const float spreadE  = juce::jlimit (0.0f, 1.0f, cur.spread + mod[DSpread]);
-        const float orbitE   = cur.orbit + mod[DOrbit] * 180.0f;
         const float swarmE   = juce::jlimit (0.0f, 1.0f, cur.swarm + mod[DSwarm]);
+        const float orbitE   = cur.orbit + mod[DOrbit] * 180.0f;
         const float pitchE   = mod[DPitch] * 12.0f + bend;
-        const float nicheE   = juce::jlimit (0.0f, 1.0f, cur.niche + mod[DNiche]);
-        viewLeash.store (leashE); viewSyrinx.store (syrinxE); viewSong.store (songE);
-
-        // sample playhead
-        const SpectralModel* m = p.source == SrcSample ? activeModel : nullptr;
-        double ph = 0.0;
-        if (m != nullptr && m->frames > 1)
-        {
-            playhead += (double) cur.scan * dt / m->hopSeconds;
-            const double F = (double) m->frames;
-            playhead = std::fmod (playhead, F); if (playhead < 0) playhead += F;
-            ph = std::fmod (playhead + (double) mod[DPosition] * 0.5 * F + F * 4.0, F);
-            viewPlayhead.store ((float) (ph / F));
-        }
-
         orbitAngle = std::fmod (orbitAngle + orbitE * dt, 360.0f);
-        updateSingers (p, dt);
-        updateLife (p, dt, maxV);
 
-        // habitat (Niches)
-        std::array<float, kBands> occ {};
-        float polite = 0.0f;
-        if (p.nicheMode != NicheOff && inputActive)
+        // a new number of voices: the blocks of partials are laid out again
+        if (juce::jlimit (1, kMaxVoices, p.voices) + 1 != lastBlocks)
         {
-            const float thr = -75.0f + 55.0f * (1.0f - cur.nicheSens);
-            for (int b = 0; b < kBands; ++b)
-            {
-                occ[(size_t) b] = juce::jlimit (0.0f, 1.0f, (live.bands[(size_t) b] - thr) / 24.0f);
-                viewHabitat[(size_t) b].store (occ[(size_t) b]);
-            }
-            polite = juce::jlimit (0.0f, 1.0f, (live.level - thr) / 24.0f);
+            lastBlocks = juce::jlimit (1, kMaxVoices, p.voices) + 1;
+            for (auto& v : voices) if (v.state != VIdle) { if (v.midiNote >= 0) sendMidi (juce::MidiMessage::noteOff (p.midiChannel, v.midiNote), pos); v = {}; }
         }
-        else for (auto& h : viewHabitat) h.store (0.0f);
 
-        // regime of the syrinx (for the display)
-        viewRegime.store (syrinxE < 0.02f ? 0 : syrinxE < 0.25f ? 1 : syrinxE < 0.5f ? 2 : syrinxE < 0.75f ? 3 : 4);
+        // the clock
+        const double bpm = p.bpm > 1.0 ? p.bpm : 120.0;
+        const bool running = p.clock == ClockFree ? true : (p.playing || ! p.hasHostClock);
+        viewRunning.store (running);
+        double beat;
+        if (p.hasHostClock && p.playing) beat = blockPpq + (time - blockStartTime) * bpm / 60.0;
+        else { internalBeat += (double) dt * bpm / 60.0; beat = internalBeat; }
+        if (p.hasHostClock && p.playing) internalBeat = beat;
+        freeTime += dt;
+        const double cycleBeats = juce::jmax (1.0, (double) p.cycleBars * 4.0);
+        const double cyclePos = p.clock == ClockSync ? beat : freeTime * 2.0;       // Free: a bar lasts 2 s
+        const float u = (float) (std::fmod (cyclePos, cycleBeats) / cycleBeats);
+        viewCycle.store (u);
+        viewCurve.store (curveAt (p, u, 0.5f, 0.0f));
 
-        const int perVoice = kPartials / maxV;
-        const float nWanted = juce::jlimit (1.0f, (float) perVoice, cur.partials);
+        const float burstBoost = 1.0f + cur.burst * 6.0f * std::exp (-sinceEvent / 0.5f);
+        const double rate = (double) cur.density * (1.0 + modWheel * 9.0) * std::pow (2.0, (double) mod[DDensity] * 4.0) * burstBoost;
+        viewRate.store ((float) rate);
+        sinceEvent += dt;
+
+        const int nSteps = stepsCount (p.steps);
+        auto tryFire = [&] (Slot& s, bool forced)
+        {
+            const float f = pitchOf (s);
+            const float reg = (float) juce::jlimit (0.0, 1.0, std::log (f / lowHz) / std::log (juce::jmax (1.01, highHz / lowHz)));
+            if (! forced)
+            {
+                if (p.densNotes && s.uAccept > curveAt (p, u, reg, staggerE)) return;
+                if (cur.turns > 0.0f && sinceEvent < 0.35f && s.uTurns < cur.turns) return;
+            }
+            spawn (s, p, f, reg, u, staggerE, varyE, pos);
+        };
+
+        const bool restart = restartRequest.exchange (false);
+        if (running && (! wasRunning || restart))
+        {
+            stepIndexLast = (int64_t) std::floor (beat / gridBeats (p.grid)) - 1;
+            if (p.startNote) { auto& s = slotFor (eventCounter++, p, lockE); tryFire (s, true); }
+            units = -std::log (juce::jmax (1.0e-6f, rng.uni()));
+        }
+        if (! running && wasRunning)
+            for (auto& v : voices) if (v.state == VOn) { v.hold = juce::jmin (v.hold, v.age); }
+        wasRunning = running;
+
+        if (running)
+        {
+            if (p.clock == ClockSync)
+            {
+                const double g = gridBeats (p.grid);
+                const auto step = (int64_t) std::floor (beat / g);
+                if (step != stepIndexLast)
+                {
+                    stepIndexLast = step;
+                    const double stepSeconds = g * 60.0 / bpm;
+                    const float prob = (float) juce::jmin (1.0, rate * stepSeconds);
+                    auto& s = slotFor ((int) (((step % nSteps) + nSteps) % nSteps), p, lockE);
+                    if (s.uFire < prob) tryFire (s, false);
+                }
+            }
+            else
+            {
+                if (units < 0.0) units = -std::log (juce::jmax (1.0e-6f, rng.uni()));
+                units -= rate * dt;
+                if (units <= 0.0)
+                {
+                    auto& s = slotFor (eventCounter++ % nSteps, p, lockE);
+                    tryFire (s, false);
+                    units = s.eWait;
+                }
+            }
+        }
+
+        updateLife (p, dt);
+
+        // voices
+        const int maxV = juce::jlimit (1, kMaxVoices, p.voices);
+        const int blocks = maxV + 1;
+        const int perBlock = kPartials / blocks;
+        int active = 0, sounding = 0;
         const float nyq = (float) sr * 0.46f;
-        int active = 0;
-        std::array<float, kPartials> base {};
 
-        for (int vi = 0; vi < kVoices; ++vi)
+        for (int vi = 0; vi < kBlocks; ++vi)
         {
             auto& v = voices[(size_t) vi];
-            const int j0 = vi * perVoice;
-            if (! v.on || vi >= maxV)
+            const int j0 = vi * perBlock;
+            if (vi >= blocks) { continue; }
+            if (v.state == VIdle) { for (int k = 0; k < perBlock; ++k) silence (parts[(size_t) (j0 + k)]); continue; }
+            ++active;
+
+            // envelope
+            v.age += dt;
+            if (v.state == VOn)
             {
-                for (int k = 0; k < perVoice && vi < maxV; ++k) silence (parts[(size_t) (j0 + k)]);
-                if (vi >= maxV) v.on = false;
+                if (v.age < v.A) v.env = juce::jmax (v.env, v.age / juce::jmax (0.002f, v.A));
+                else v.env += (v.S - v.env) * (1.0f - std::exp (-dt * 4.0f / juce::jmax (0.01f, v.D)));
+                if (v.age >= v.hold)
+                {
+                    v.state = VReleased;
+                    if (v.midiNote >= 0 && p.midiOut) sendMidi (juce::MidiMessage::noteOff (p.midiChannel, v.midiNote), pos);
+                    v.midiNote = -1;
+                }
+            }
+            else if (v.state == VReleased)
+            {
+                if (v.R < kReleaseInfinite) v.env *= std::exp (-dt * 6.9f / juce::jmax (0.01f, v.R));
+            }
+            else v.env *= std::exp (-dt * 6.9f / juce::jmax (0.02f, p.stealFade));
+            if (v.state != VOn && v.env < 1.0e-4f)
+            {
+                endVoice (v, pos, p);
+                for (int k = 0; k < perBlock; ++k) silence (parts[(size_t) (j0 + k)]);
                 continue;
             }
-            // voice envelope and portamento
-            // attack and release: the time to get within 60 dB of the goal
-            if (v.gate) v.env += (1.0f - v.env) * (1.0f - std::exp (-dt * 4.0f / juce::jmax (0.002f, p.attack)));
-            else        v.env *= std::exp (-dt * 6.9f / juce::jmax (0.01f, p.release));
-            v.age += dt;
-            if (! v.gate && v.env < 1.0e-4f) { v.on = false; for (int k = 0; k < perVoice; ++k) silence (parts[(size_t) (j0 + k)]); continue; }
-            v.f0Target = noteHz (v.note, p);
-            v.f0 += (v.f0Target - v.f0) * (p.porta <= 0.0005f ? 1.0f : 1.0f - std::exp (-dt / p.porta));
+            if (p.g.glideMs > 0.5f) v.f0Cur = v.f0 + (v.f0Cur - v.f0) * std::exp (-dt * 4000.0f / p.g.glideMs);
+            else v.f0Cur = v.f0;
 
-            // --- syrinx regime, per voice
-            const float S = syrinxE;
-            const float lockAmt = juce::jlimit (0.0f, 1.0f, (S - 0.04f) / 0.21f);
-            const float subAmt  = juce::jlimit (0.0f, 1.0f, (S - 0.25f) / 0.25f);
-            const float bipAmt  = juce::jlimit (0.0f, 1.0f, (S - 0.5f) / 0.25f);
-            const float chaos   = juce::jlimit (0.0f, 1.0f, (S - 0.75f) / 0.25f);
-            float ratioB = std::pow (2.0f, cur.interval / 12.0f);
-            {
-                static const float simple[] = { 0.25f, 1.0f / 3, 0.5f, 2.0f / 3, 0.75f, 1.0f, 1.25f, 4.0f / 3, 1.5f, 5.0f / 3, 2.0f, 2.5f, 3.0f, 4.0f };
-                float best = 1.0f, bd = 99.0f;
-                for (float r : simple) { const float d = std::abs (std::log (r / ratioB)); if (d < bd) { bd = d; best = r; } }
-                if (S > 0.04f) ratioB = std::exp (std::log (ratioB) + (std::log (best) - std::log (ratioB)) * lockAmt);
-                ratioB *= std::pow (2.0f, bipAmt * 0.37f / 12.0f * 3.0f);        // biphonation: drifts off the lock
-            }
-            float voicePitch = pitchE, voiceAmp = 1.0f;
-            if (bipAmt > 0.0f)
-            {
-                v.beatPh += dt * (4.0f + 36.0f * bipAmt);
-                v.beatPh -= std::floor (v.beatPh);
-                voiceAmp *= 1.0f - 0.55f * bipAmt * (0.5f + 0.5f * std::sin (6.2831853f * v.beatPh));
-            }
-            if (chaos > 0.0f)
-            {
-                v.chaosClock += dt * (30.0f + 170.0f * chaos);
-                while (v.chaosClock >= 1.0f)
-                {
-                    v.chaosClock -= 1.0f;
-                    const float r = 3.6f + 0.4f * chaos;
-                    v.chaosX = juce::jlimit (0.001f, 0.999f, r * v.chaosX * (1.0f - v.chaosX));
-                    if (v.chaosX > 0.985f) { v.chaosJump = (v.chaosX > 0.993f ? 12.0f : 7.0f) * (parts[(size_t) j0].rng.uni() < 0.5f ? -1.0f : 1.0f); v.chaosJumpT = 0.05f + 0.25f * chaos; }
-                }
-                voicePitch += (v.chaosX - 0.5f) * 3.0f * chaos;
-                voiceAmp *= 1.0f - 0.7f * chaos * v.chaosX;
-            }
-            if (v.chaosJumpT > 0.0f) { v.chaosJumpT -= dt; voicePitch += v.chaosJump; }
-            else v.chaosJump = 0.0f;
-
-            // --- base spectrum of this voice
-            const int nv = juce::jmin (perVoice, (int) std::ceil (nWanted));
-            const float* mf = nullptr; const float* ma = nullptr; const float* mf2 = nullptr; const float* ma2 = nullptr;
-            float frac = 0.0f;
-            if (m != nullptr && m->frames > 0)
-            {
-                const int f0i = (int) ph, f1i = (f0i + 1) % m->frames;
-                frac = (float) (ph - f0i);
-                mf = m->f (f0i); ma = m->a (f0i); mf2 = m->f (f1i); ma2 = m->a (f1i);
-            }
-            const float ratio = v.f0;                     // Sample / Live: transposition ratio
-            const float refHz = p.source == SrcSeries ? v.f0 : (m != nullptr ? m->rootHz : 261.63f) * ratio;
+            // this voice's spectrum
+            const int nv = juce::jlimit (1, perBlock, v.nPart);
+            const float f0 = v.f0Cur * std::pow (2.0f, pitchE / 12.0f);
             float sumSq = 0.0f;
-            std::array<float, kPartials> bf {};
+            std::array<float, kPartials> base {};
             for (int k = 0; k < nv; ++k)
             {
-                float f = 0.0f, a = 0.0f;
-                if (p.source == SrcSeries)
-                {
-                    const float r = (float) (k + 1);
-                    f = v.f0 * r;
-                    a = std::pow (r, tiltE / 6.0206f);
-                    if (k > 0) a *= (k % 2 == 0) ? 1.0f - juce::jmax (0.0f, -cur.oddEven) : 1.0f - juce::jmax (0.0f, cur.oddEven);
-                    sumSq += a * a;
-                }
-                else if (p.source == SrcSample && mf != nullptr)
-                {
-                    const int s = m->rank[(size_t) k];
-                    const float fa = mf[s], fb = mf2[s], aa = ma[s], ab = ma2[s];
-                    f = (aa > 0 && ab > 0) ? fa + (fb - fa) * frac : (aa > 0 ? fa : fb);
-                    a = aa + (ab - aa) * frac;
-                    if (f > 0.0f) a *= std::pow (juce::jmax (0.05f, f / juce::jmax (20.0f, m->rootHz)), (tiltE + 6.0f) / 6.0206f * 0.5f);
-                    if (p.keyMode == KeyTranspose) f *= ratio;
-                    else if (p.keyMode == KeyRegion)
-                    {
-                        const float noteF = 440.0f * std::pow (2.0f, ((float) v.note - 69.0f) / 12.0f);
-                        const float d = f > 0 ? 12.0f * std::log2 (f / noteF) / juce::jmax (0.5f, cur.regionWidth) : 99.0f;
-                        a *= std::exp (-0.5f * d * d) * 2.0f;
-                    }
-                }
-                else if (p.source == SrcLive)
-                {
-                    const auto& sl = live.tracker.slots[(size_t) k];
-                    f = sl.freq; a = sl.amp * 4.0f;
-                    if (p.keyMode == KeyTranspose) f *= ratio;
-                }
-                if (f > 0.0f && std::abs (stretchE + leashE * 0.35f * parts[(size_t) (j0 + k)].stretchK) > 1.0e-6f)
-                {
-                    const float e = 1.0f + 0.5f * stretchE + leashE * 0.35f * parts[(size_t) (j0 + k)].stretchK;
-                    f = refHz * std::pow (juce::jmax (1.0e-3f, f / refHz), e);
-                }
-                f += shiftE;
-                bf[(size_t) k] = f;
+                const float r = (float) (k + 1);
+                float a = std::pow (r, (tiltE + v.tiltV) / 6.0206f);
+                if (k > 0) a *= (k % 2 == 0) ? 1.0f - juce::jmax (0.0f, -cur.oddEven) : 1.0f - juce::jmax (0.0f, cur.oddEven);
+                a *= 1.0f - varyE * 0.7f * hash01 ((int) v.seed, k, 11);
                 base[(size_t) k] = a;
+                sumSq += a * a;
             }
-            const float norm = p.source == SrcSeries ? 0.32f / std::sqrt (juce::jmax (1.0e-6f, sumSq)) : 0.45f;
-
-            for (int k = 0; k < perVoice; ++k)
+            const float norm = 0.30f / std::sqrt (juce::jmax (1.0e-6f, sumSq)) * 1.6f / std::sqrt ((float) maxV + 0.6f);
+            const float stretchV = 1.0f + 0.5f * juce::jlimit (-1.0f, 1.0f, stretchE + v.stretchV);
+            for (int k = 0; k < perBlock; ++k)
             {
                 auto& pt = parts[(size_t) (j0 + k)];
                 if (k >= nv) { silence (pt); continue; }
-                float f = bf[(size_t) k];
+                float f = f0 * std::pow ((float) (k + 1), stretchV);
                 float a = base[(size_t) k] + (base[(size_t) (perm[(size_t) k] % nv)] - base[(size_t) k]) * shuffleE;
                 a *= norm;
-                if (k == nv - 1) a *= juce::jlimit (0.0f, 1.0f, nWanted - (float) (nv - 1));   // the last partial fades in
-                if (f <= 0.0f || a <= 1.0e-7f) { setTargets (pt, 0.0f, pt.freqOut, p, vi, k, nv); continue; }
-
-                // syrinx: odd partials are the second voice
-                if (S > 0.0f && (k % 2 == 1))
-                {
-                    const float fb = f * std::exp (std::log (ratioB) * juce::jlimit (0.0f, 1.0f, S / 0.04f));
-                    const float fsub = v.f0 * ((float) ((k - 1) / 2) + 0.5f) * (p.source == SrcSeries ? 1.0f : refHz / juce::jmax (1.0f, v.f0));
-                    f = std::exp (std::log (fb) + (std::log (juce::jmax (1.0f, fsub)) - std::log (fb)) * subAmt * (1.0f - bipAmt));
-                }
-
-                // song
-                const int band = juce::jlimit (0, kFlocks - 1, (int) ((float) kFlocks * std::log2 ((float) k + 1.0f) / std::log2 ((float) nv + 1.0f)));
-                const int si = (cur.chorus > 0.0f && hash01 (lastSeed, k, 9) < cur.chorus) ? band : 0;
-                const auto& sg = singers[(size_t) si];
-                float semis = voicePitch + sg.semis * songE;
-                a *= 1.0f - songE + songE * sg.gate;
-
-                // leash: drift, leaps, escape, flicker
-                behave (pt, leashE, dt);
-                semis += pt.drift + pt.leap + pt.esc;
-                a *= pt.escFade * pt.flick * voiceAmp;
-
-                f *= std::pow (2.0f, semis / 12.0f);
-
-                // lenses
+                if (tuneE > 0.0f && k > 0) f = std::exp (std::log (f) + (std::log (nearestScaleHz (f)) - std::log (f)) * tuneE);
                 if (mirrorE > 0.0f) f = std::exp (std::log (f) + (2.0f * std::log (cur.pivot) - 2.0f * std::log (f)) * mirrorE);
                 if (cur.fold < 19999.0f)
                     for (int it = 0; it < 3 && (f > cur.fold || f < 20.0f); ++it)
                         f = f > cur.fold ? 2.0f * cur.fold - f : 40.0f - f;
                 if (crushE > 0.0f)
                 {
-                    const float grid = 2.0f + 400.0f * crushE * crushE;
-                    f = juce::jmax (grid, std::round (f / grid) * grid);
-                    const float steps = 2.0f + 60.0f * (1.0f - crushE) * (1.0f - crushE);
-                    a = std::round (a / norm * steps) / steps * norm;
+                    const float gridHz = 2.0f + 400.0f * crushE * crushE;
+                    f = juce::jmax (gridHz, std::round (f / gridHz) * gridHz);
+                    const float steps2 = 2.0f + 60.0f * (1.0f - crushE) * (1.0f - crushE);
+                    a = std::round (a / norm * steps2) / steps2 * norm;
                 }
-                if (p.tuning != TuneFree && cur.snap > 0.0f) f = snapTo (f, p.tuning, refHz, cur.snap);
-
-                // life: the cellular automaton gates partials
                 if (cur.life > 0.0f) a *= 1.0f - cur.life * (cells[(size_t) k] ? 0.0f : 1.0f);
 
-                // niches
-                if (p.nicheMode != NicheOff && nicheE > 0.0f && inputActive)
+                // shimmer: partials come and go during the note
+                if (k > 0 && shimmerE > 0.0f)
                 {
-                    const int b = bandOf (f);
-                    const float o = occ[(size_t) b];
-                    if (p.nicheMode == NicheDuck) a *= 1.0f - nicheE * o;
-                    else if (p.nicheMode == NichePolite) a *= 1.0f - nicheE * polite;
-                    else
-                    {
-                        const float lo = occ[(size_t) juce::jmax (0, b - 1)], hi = occ[(size_t) juce::jmin (kBands - 1, b + 1)];
-                        const float dir = hi < lo ? 1.0f : -1.0f;
-                        pt.niche += dt * 12.0f * nicheE * (o > 0.1f ? dir * o : -pt.niche * 0.5f);
-                        pt.niche = juce::jlimit (-12.0f, 12.0f, pt.niche);
-                        f *= std::pow (2.0f, pt.niche / 12.0f);
-                        a *= 1.0f - 0.5f * nicheE * o;
-                    }
+                    pt.shT -= dt * (0.3f + 8.0f * shimmerE * shimmerE);
+                    if (pt.shT <= 0.0f) { pt.shT = 0.5f + pt.rng.uni(); pt.shOn = pt.rng.uni() > 0.65f * shimmerE; }
+                    pt.shGate += ((pt.shOn ? 1.0f : 0.0f) - pt.shGate) * (1.0f - std::exp (-dt / 0.06f));
+                    a *= pt.shGate;
                 }
-                else pt.niche *= 0.98f;
+                else pt.shGate = 1.0f;
 
-                // bloom: higher ranks open later
-                if (cur.bloom > 0.0f)
+                // stagger inside the note: low partials first (minus) or high first (plus)
+                if (std::abs (staggerE) > 0.01f && nv > 1)
                 {
-                    const float delay = cur.bloom * 4.0f * (float) k / (float) juce::jmax (1, nv);
-                    a *= juce::jlimit (0.0f, 1.0f, (v.age - delay) / juce::jmax (0.05f, cur.bloom));
+                    const float frac = (float) k / (float) (nv - 1);
+                    const float order = staggerE < 0.0f ? frac : 1.0f - frac;
+                    const float delay = std::abs (staggerE) * (v.A + 0.4f) * 1.5f * order;
+                    a *= juce::jlimit (0.0f, 1.0f, (v.age - delay) / juce::jmax (0.05f, v.A * 0.5f + 0.05f));
                 }
                 a *= v.env * v.vel;
 
-                // space, then Doppler
-                move (pt, p, f, k, nv, vi, maxV, spreadE, swarmE, leashE, dt);
+                move (pt, p, f, k, nv, vi, blocks, spreadE, swarmE, 0.0f, dt);
                 f *= pt.dop;
-
-                // keep under Nyquist, fade near it
                 if (f >= nyq || f < 15.0f) a = 0.0f;
                 else if (f > nyq * 0.85f) a *= (nyq - f) / (nyq * 0.15f);
                 pt.air = airE;
                 setTargets (pt, a, f, p, vi, k, nv);
-                if (a > 1.0e-5f) ++active;
+                if (a > 1.0e-5f) ++sounding;
             }
         }
-        viewActive.store (active);
-        bool singing = false;
-        for (auto& s : singers) singing = singing || (! s.resting);
-        viewSinging.store (singing && songE > 0.01f);
+        viewActive.store (sounding);
+        viewVoices.store (active);
 
-        // publish the partials for the display (about 190 times a second)
         if (++publishCount < 8) return;
         publishCount = 0;
         for (int j = 0; j < kPartials; ++j)
         {
             const auto& pt = parts[(size_t) j];
-            const int vi = j / perVoice;
-            const bool on = vi < maxV && voices[(size_t) vi].on && pt.ampOut > 1.0e-5f;
-            viewVoice[(size_t) j].store (on ? vi : -1);
+            const int vi = j / perBlock;
+            const bool on = vi < blocks && voices[(size_t) vi].state != VIdle && pt.ampOut > 1.0e-5f;
+            viewVoice[(size_t) j].store (on ? (int) (voices[(size_t) vi].order % 64) : -1);
             if (! on) continue;
             viewFreq[(size_t) j].store (pt.freqOut);
             viewAmp[(size_t) j].store (pt.ampOut);
@@ -758,7 +709,88 @@ private:
         }
     }
 
-    bool heldNotesContain (int note) const { return std::find (heldOrder.begin(), heldOrder.end(), note) != heldOrder.end(); }
+    //--------------------------------------------------------------------------
+    void spawn (const Slot& s, const Params& p, float f, float reg, float u, float staggerE, float varyE, int pos)
+    {
+        juce::ignoreUnused (staggerE);
+        const int maxV = juce::jlimit (1, kMaxVoices, p.voices);
+        const int blocks = maxV + 1;
+        int count = 0;
+        for (int vi = 0; vi < blocks; ++vi) if (voices[(size_t) vi].state == VOn || voices[(size_t) vi].state == VReleased) ++count;
+        if (count >= maxV)
+        {
+            // the oldest voice makes way, fading over Steal fade
+            int victim = -1; uint32_t oldest = 0xffffffffu;
+            for (int vi = 0; vi < blocks; ++vi)
+            {
+                const auto& v = voices[(size_t) vi];
+                if ((v.state == VOn || v.state == VReleased) && v.order < oldest) { oldest = v.order; victim = vi; }
+            }
+            if (victim >= 0)
+            {
+                auto& v = voices[(size_t) victim];
+                if (v.midiNote >= 0 && p.midiOut) sendMidi (juce::MidiMessage::noteOff (p.midiChannel, v.midiNote), pos);
+                v.midiNote = -1;
+                v.state = VFading;
+            }
+        }
+        int slot = -1;
+        for (int vi = 0; vi < blocks; ++vi) if (voices[(size_t) vi].state == VIdle) { slot = vi; break; }
+        if (slot < 0)
+        {
+            uint32_t oldest = 0xffffffffu;
+            for (int vi = 0; vi < blocks; ++vi) if (voices[(size_t) vi].order < oldest) { oldest = voices[(size_t) vi].order; slot = vi; }
+            endVoice (voices[(size_t) slot], pos, p);
+        }
+        auto& v = voices[(size_t) slot];
+        const float prevF = lastEventHz > 0.0f ? lastEventHz : f;
+        v = {};
+        v.state = VOn;
+        v.order = ++voiceClock;
+        v.f0 = f; v.f0From = prevF; v.f0Cur = p.g.glideMs > 0.5f ? prevF : f;
+        v.vel = 0.55f + 0.45f * s.uVel;
+        v.reg = reg;
+        const float ev = p.envVary;
+        v.A = juce::jmax (0.002f, p.attack * (1.0f + ev * s.uA));
+        v.D = juce::jmax (0.01f, p.decay * (1.0f + ev * s.uD));
+        v.S = p.sustain;
+        v.R = p.release >= kReleaseInfinite - 0.05f ? kReleaseInfinite + 1.0f : juce::jmax (0.01f, p.release * (1.0f + ev * s.uR));
+        v.hold = juce::jmax (0.01f, p.hold * (1.0f + ev * s.uH));
+        v.tiltV = varyE * 6.0f * s.uTilt;
+        v.stretchV = varyE * 0.25f * s.uStretch;
+        v.seed = s.seed;
+        float pf = 1.0f;
+        if (p.densPartials) pf = 1.0f - cur.amount + cur.amount * (0.2f + 0.8f * shapeValue (p.shape, u + 0.8f * staggerE * (reg - 0.5f)));
+        v.nPart = juce::jmax (1, (int) std::lround (cur.partials * pf * (1.0f + 0.5f * varyE * s.uN)));
+        lastEventHz = f;
+        sinceEvent = 0.0f;
+
+        const int perBlock = kPartials / blocks;
+        for (int k = 0; k < perBlock; ++k)
+        {
+            auto& pt = parts[(size_t) (slot * perBlock + k)];
+            pt.shOn = true; pt.shGate = 1.0f; pt.shT = pt.rng.uni();
+        }
+        if (p.midiOut)
+        {
+            v.midiNote = juce::jlimit (0, 127, (int) std::lround (69.0f + 12.0f * std::log2 (f / 440.0f)));
+            sendMidi (juce::MidiMessage::noteOn (p.midiChannel, v.midiNote, (juce::uint8) juce::jlimit (1, 127, (int) (v.vel * 127.0f))), pos);
+        }
+        // log, for the display
+        const int h = (logHead.load() + 1) % kEventLog;
+        auto& e = log[(size_t) h];
+        e.t0.store ((float) time); e.t1.store (-1.0f); e.hz.store (f); e.reg.store (reg); e.partials.store (v.nPart); e.voice.store ((int) (v.order % 64));
+        v.logIdx = h;
+        logHead.store (h);
+        viewEvents.store (viewEvents.load() + 1);
+    }
+
+    void endVoice (Voice& v, int pos, const Params& p)
+    {
+        if (v.midiNote >= 0 && p.midiOut) sendMidi (juce::MidiMessage::noteOff (p.midiChannel, v.midiNote), pos);
+        if (v.logIdx >= 0) log[(size_t) v.logIdx].t1.store ((float) time);
+        v = {};
+    }
 
     void silence (Partial& pt)
     {
@@ -768,183 +800,13 @@ private:
         pt.ampOut = 0.0f;
     }
 
-    //--------------------------------------------------------------------------
-    void behave (Partial& pt, float L, float dt)
-    {
-        // drift: a wandering pitch that comes home on a short leash
-        const float sigma = cur.drift * L * L * 7.0f;
-        const float theta = 0.4f + (1.0f - L) * 5.0f;
-        pt.drift += -theta * pt.drift * dt + sigma * std::sqrt (dt) * pt.rng.gauss();
-        pt.drift = juce::jlimit (-36.0f, 36.0f, pt.drift);
-        if (L <= 0.0f) pt.drift *= 0.9f;
-
-        // leaps: sudden jumps, that return home unless the leash is fully off
-        const float leapRate = cur.leaps * L * L * L * 1.8f;
-        if (pt.rng.uni() < leapRate * dt)
-        {
-            const float size = 2.0f + 22.0f * L;
-            pt.leapTarget = pt.rng.uni() < 0.35f ? (pt.rng.uni() < 0.5f ? -12.0f : 12.0f) * (L > 0.7f ? 2.0f : 1.0f) : pt.rng.bi() * size;
-        }
-        pt.leap += (pt.leapTarget - pt.leap) * (1.0f - std::exp (-dt / 0.03f));
-        pt.leapTarget *= std::exp (-dt * (1.0f - L) * 2.5f);
-
-        // escape: past 70 % the partial may leave its place in the spectrum altogether
-        const float escRate = cur.leaps * juce::jmax (0.0f, (L - 0.7f) / 0.3f) * 0.6f;
-        if (pt.rng.uni() < escRate * dt) { pt.escTarget = pt.rng.bi() * 30.0f; pt.escFade = 0.0f; }
-        if (L < 0.7f) pt.escTarget *= std::exp (-dt * 2.0f);
-        if (pt.escFade < 1.0f) { pt.esc = pt.escTarget; }
-        else pt.esc += (pt.escTarget - pt.esc) * (1.0f - std::exp (-dt / 0.5f));
-        pt.escFade = juce::jmin (1.0f, pt.escFade + dt / 0.15f);
-
-        // flicker: the level shimmers, faster and deeper as the leash lengthens
-        const float depth = juce::jlimit (0.0f, 1.0f, cur.flicker * L);
-        if (depth <= 0.0001f) { pt.flick = 1.0f; return; }
-        pt.flickT += dt / pt.flickPeriod;
-        if (pt.flickT >= 1.0f)
-        {
-            pt.flickT = 0.0f; pt.flickA = pt.flickB;
-            pt.flickB = pt.rng.uni();
-            pt.flickB = pt.flickB * pt.flickB;
-            pt.flickPeriod = 1.0f / (1.5f + 25.0f * L * L) * (0.5f + pt.rng.uni());
-        }
-        const float s = pt.flickT * pt.flickT * (3.0f - 2.0f * pt.flickT);
-        const float n = pt.flickA + (pt.flickB - pt.flickA) * s;
-        pt.flick = 1.0f - depth + depth * n * 1.6f;
-    }
-
-    static float snapTo (float f, int tuning, float refHz, float amount)
-    {
-        float q = f;
-        if (tuning == TuneHarmonic)
-            q = juce::jmax (refHz, std::round (f / refHz) * refHz);
-        else
-        {
-            static const float just[]  = { 1.0f, 16.0f / 15, 9.0f / 8, 6.0f / 5, 5.0f / 4, 4.0f / 3, 45.0f / 32, 3.0f / 2, 8.0f / 5, 5.0f / 3, 9.0f / 5, 15.0f / 8 };
-            static const int penta[]   = { 0, 2, 4, 7, 9 };
-            static const int whole[]   = { 0, 2, 4, 6, 8, 10 };
-            const float rel = 12.0f * std::log2 (f / refHz);
-            const float oct = std::floor (rel / 12.0f);
-            const float in = rel - oct * 12.0f;
-            float best = 0.0f, bd = 99.0f;
-            auto test = [&] (float s) { const float d = std::abs (in - s); if (d < bd) { bd = d; best = s; } };
-            if (tuning == Tune12) for (int s = 0; s <= 12; ++s) test ((float) s);
-            else if (tuning == TuneJust) { for (float r : just) test (12.0f * std::log2 (r)); test (12.0f); }
-            else if (tuning == TunePenta) { for (int s : penta) test ((float) s); test (12.0f); }
-            else { for (int s : whole) test ((float) s); test (12.0f); }
-            q = refHz * std::pow (2.0f, (oct * 12.0f + best) / 12.0f);
-        }
-        return std::exp (std::log (f) + (std::log (q) - std::log (f)) * amount);
-    }
-
-    //--------------------------------------------------------------------------
-    // Song: phrases made of 2-3 syllable kinds, each repeated, then a rest.
-    void updateSingers (const Params& p, float dt)
-    {
-        const float rate = juce::jmax (0.05f, cur.songRate);
-        const int count = cur.chorus > 0.0f ? kFlocks : 1;
-        const float beat = p.bpm > 1.0 ? (float) (60.0 / p.bpm) : 0.5f;
-        auto q = [&] (float d) { return p.songSync ? juce::jmax (beat / 4.0f, std::round (d / (beat / 4.0f)) * (beat / 4.0f)) : d; };
-        for (int i = 0; i < count; ++i)
-        {
-            auto& s = singers[(size_t) i];
-            s.t += dt * rate;
-            if (s.t >= s.dur + s.gap)
-            {
-                s.t = 0.0f;
-                if (s.resting || s.motifLeft <= 0)
-                {
-                    if (! s.resting)
-                    {
-                        // a rest between phrases (longer when singers take turns)
-                        s.resting = true;
-                        s.dur = q ((0.6f + 2.2f * s.rng.uni()) * (1.0f + cur.chorus)); s.gap = 0.0f;
-                        continue;
-                    }
-                    newPhrase (s, p);
-                }
-                // next syllable of the phrase
-                if (s.repeatsLeft <= 0)
-                {
-                    s.motif = (s.motif + 1) % 3;
-                    --s.motifLeft;
-                    if (s.motifLeft <= 0) { s.resting = true; s.dur = q ((0.6f + 2.2f * s.rng.uni()) * (1.0f + cur.chorus)); s.gap = 0.0f; continue; }
-                    s.repeatsLeft = s.motifs[(size_t) s.motif].repeats;
-                }
-                const auto& sy = s.motifs[(size_t) s.motif];
-                s.type = sy.type; s.dur = q (sy.dur); s.p0 = sy.p0; s.p1 = sy.p1; s.rate = sy.rate; s.depth = sy.depth;
-                s.gap = q (sy.type == 5 ? 0.004f : 0.03f + 0.05f * s.rng.uni());
-                --s.repeatsLeft;
-                s.resting = false;
-            }
-            // value now
-            if (s.resting || s.t > s.dur) { s.gate += (0.0f - s.gate) * 0.5f; continue; }
-            const float x = s.t / juce::jmax (1e-4f, s.dur);
-            const float edge = juce::jlimit (0.0f, 1.0f, juce::jmin (s.t, s.dur - s.t) / 0.006f);
-            float semis = s.p0, gate = edge;
-            const float range = cur.songRange;
-            switch (s.type)
-            {
-                case 1: semis = s.p0 + (s.p1 - s.p0) * x * x; break;                                      // chirp up / down
-                case 2: semis = s.p0 + s.depth * std::sin (6.2831853f * s.rate * s.t / rate); break;      // trill
-                case 3: gate *= 0.55f + 0.45f * std::sin (6.2831853f * s.rate * 5.0f * s.t / rate); break; // buzz
-                case 4: semis = s.p0 + (s.p1 - s.p0) * x; gate *= 1.0f - 0.6f * x; break;                  // slur
-                case 5: gate = x < 0.5f ? 1.0f : 0.0f; break;                                              // click
-                default: break;                                                                             // whistle
-            }
-            s.semis = juce::jlimit (-range * 1.5f - 12.0f, range * 1.5f + 12.0f, semis * range / 7.0f);
-            s.gate = gate;
-        }
-    }
-
-    void newPhrase (Singer& s, const Params& p)
-    {
-        // syllable kinds: 0 whistle, 1 chirp, 2 trill, 3 buzz, 4 slur, 5 click
-        static const float w[6][6] = {
-            { 1.0f, 1.0f, 1.0f, 0.4f, 0.7f, 0.4f },   // mixed
-            { 1.2f, 0.6f, 1.4f, 0.2f, 0.8f, 0.9f },   // nightingale: repeated notes, trills, clicks
-            { 0.3f, 0.3f, 2.5f, 0.2f, 0.2f, 0.2f },   // trills
-            { 2.5f, 0.3f, 0.2f, 0.0f, 1.2f, 0.0f },   // whistles
-            { 0.4f, 2.5f, 0.3f, 0.1f, 0.5f, 0.3f },   // chirps
-            { 0.0f, 0.2f, 0.8f, 2.5f, 0.0f, 1.5f } }; // insects
-        const auto& ww = w[juce::jlimit (0, 5, p.songStyle)];
-        auto pick = [&] ()
-        {
-            float tot = 0.0f; for (float x : ww) tot += x;
-            float r = s.rng.uni() * tot;
-            for (int k = 0; k < 6; ++k) { r -= ww[k]; if (r <= 0.0f) return k; }
-            return 0;
-        };
-        for (auto& sy : s.motifs)
-        {
-            sy.type = pick();
-            const float a = s.rng.bi() * 7.0f, b = s.rng.bi() * 7.0f;
-            sy.p0 = a; sy.p1 = b;
-            sy.rate = 12.0f + 24.0f * s.rng.uni();
-            sy.depth = 0.5f + 2.5f * s.rng.uni();
-            switch (sy.type)
-            {
-                case 1:  sy.dur = 0.03f + 0.12f * s.rng.uni(); sy.repeats = 2 + (int) (s.rng.uni() * 5); break;
-                case 2:  sy.dur = 0.25f + 0.8f * s.rng.uni();  sy.repeats = 1; break;
-                case 3:  sy.dur = 0.12f + 0.5f * s.rng.uni();  sy.repeats = 1 + (int) (s.rng.uni() * 3); break;
-                case 4:  sy.dur = 0.15f + 0.35f * s.rng.uni(); sy.repeats = 1 + (int) (s.rng.uni() * 2); break;
-                case 5:  sy.dur = 0.012f + 0.02f * s.rng.uni(); sy.repeats = 4 + (int) (s.rng.uni() * 8); break;
-                default: sy.dur = 0.08f + 0.35f * s.rng.uni(); sy.repeats = 1 + (int) (s.rng.uni() * 4); break;
-            }
-        }
-        s.motif = 0;
-        s.motifLeft = 2 + (int) (s.rng.uni() * 3);
-        s.repeatsLeft = s.motifs[0].repeats;
-        s.resting = false;
-    }
-
-    //--------------------------------------------------------------------------
-    void updateLife (const Params& p, float dt, int maxV)
+    void updateLife (const Params& p, float dt)
     {
         if (cur.life <= 0.0f) return;
         lifePhase += dt * cur.lifeRate;
         if (lifePhase < 1.0f) return;
         lifePhase -= std::floor (lifePhase);
-        const int n = kPartials / maxV;
+        const int n = 32;
         const int rule = lifeRuleNumber (p.lifeRule);
         std::array<uint8_t, kPartials> next {};
         int alive = 0;
@@ -956,6 +818,7 @@ private:
         }
         if (alive == 0 || alive == n) for (int k = 0; k < n; ++k) next[(size_t) k] = lifeRng.uni() < 0.4f ? 1 : 0;
         for (int k = 0; k < n; ++k) cells[(size_t) k] = next[(size_t) k];
+        for (int k = n; k < kPartials; ++k) cells[(size_t) k] = cells[(size_t) (k % n)];
     }
 
     //--------------------------------------------------------------------------
@@ -1013,7 +876,7 @@ private:
         const float azr = juce::degreesToRadians (az), elr = juce::degreesToRadians (el);
         const float hx = dist * std::sin (azr) * std::cos (elr), hy = dist * std::cos (azr) * std::cos (elr), hz = dist * std::sin (elr);
 
-        const float agitation = swarm + cur.wander * L * 0.8f;
+        const float agitation = swarm + 0.0f * L;
         if (! pt.placed || agitation <= 0.0001f)
         {
             const float a = pt.placed ? 1.0f - std::exp (-dt / 0.05f) : 1.0f;
@@ -1157,31 +1020,42 @@ private:
     }
 
     //--------------------------------------------------------------------------
+
+    //--------------------------------------------------------------------------
     double sr = 48000.0;
     std::array<float, kSineSize + 1> sine {};
     std::array<Partial, kPartials> parts;
-    std::array<Voice, kVoices> voices;
-    std::array<Singer, kFlocks> singers;
+    std::array<Voice, kBlocks> voices;
+    std::array<Slot, kMaxSteps> slots;
     std::array<int, kPartials> perm {};
     std::array<uint8_t, kPartials> cells {};
-    std::vector<int> heldOrder;
     Glide cur;
-    Rng lfoRng, lifeRng;
+    Rng rng, lfoRng, lifeRng;
     std::array<float, kLfos> lfoPh {}, lfoPrev {}, lfoNext {};
 
-    juce::SpinLock modelLock;
-    std::unique_ptr<SpectralModel> model;
-    const SpectralModel* activeModel = nullptr;
-    LiveAnalyser live;
+    // pitches
+    std::vector<float> pitchList, pitchWeight;
+    std::vector<double> steps;
+    double period = 1200.0, rootHz = 16.35, lowHz = 65.0, highHz = 1000.0;
+    uint32_t pitchKey = 0;
+    bool freePitch = false;
+    int prevIdx = -1, rootOverride = -1;
+    float prevFrac = -1.0f, lastEventHz = 0.0f;
 
+    // clock
+    double time = 0.0, freeTime = 0.0, internalBeat = 0.0, blockPpq = 0.0, blockStartTime = 0.0, units = -1.0;
+    int64_t stepIndexLast = -1;
+    int eventCounter = 0;
+    bool wasRunning = false;
+    float sinceEvent = 99.0f;
+
+    juce::MidiBuffer* midiOutBuf = nullptr;
     Spatial::Format format;
-    int publishCount = 0;
-    int nOut = 2, lfeCh = -1, lastOutput = -1, lastSeed = 1, tickCounter = 0, lastNote = -1;
+    int publishCount = 0, lastBlocks = -1;
+    int nOut = 2, lfeCh = -1, lastOutput = -1, lastSeed = 1, tickCounter = 0;
     bool lastFront = false, lastCentre = true, lastLfe = false, snapNext = true;
     uint32_t voiceClock = 0;
-    double playhead = 0.0;
-    float lastPosition = -1.0f, orbitAngle = 0.0f, lifePhase = 0.0f;
-    float bend = 0.0f, modWheel = 0.0f, pressure = 0.0f;
+    float orbitAngle = 0.0f, lifePhase = 0.0f, bend = 0.0f, modWheel = 0.0f;
     float lfeZ1 = 0.0f, lfeZ2 = 0.0f, limGain = 1.0f, peakOut = 0.0f;
 };
 

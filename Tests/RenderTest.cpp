@@ -19,43 +19,12 @@ void check (bool ok, const juce::String& what)
 constexpr double kRate = 48000.0;
 constexpr int kBlock = 256;
 
-// A plucked-string phrase (Karplus-Strong), standing in for a guitar recording.
-juce::AudioBuffer<float> guitarPhrase (double sr, double seconds)
-{
-    const int len = (int) (sr * seconds);
-    juce::AudioBuffer<float> b (2, len);
-    b.clear();
-    juce::Random r (11);
-    static const int notes[] = { 40, 47, 52, 55, 59, 64, 59, 55, 45, 52, 57, 60, 64, 69, 64, 60 };
-    const double step = 0.55;
-    for (int k = 0; k * step < seconds - 1.0; ++k)
-    {
-        const double hz = 440.0 * std::pow (2.0, (notes[k % 16] - 69) / 12.0);
-        const int period = juce::jmax (2, (int) (sr / hz));
-        std::vector<float> line ((size_t) period);
-        for (auto& v : line) v = r.nextFloat() * 2.0f - 1.0f;
-        const int start = (int) (k * step * sr);
-        float prev = 0.0f;
-        for (int i = 0; start + i < len && i < (int) (sr * 3.0); ++i)
-        {
-            const size_t idx = (size_t) (i % period);
-            const float cur = line[idx];
-            line[idx] = 0.996f * 0.5f * (cur + prev);
-            prev = cur;
-            const float v = cur * 0.25f;
-            b.addSample (0, start + i, v);
-            b.addSample (1, start + i, v * 0.9f);
-        }
-    }
-    return b;
-}
-
 struct Result { float peak = 0; std::vector<double> rms; bool finite = true; };
 
 // Renders, with an optional per-block hook (automation, MIDI) and an optional input signal.
 Result render (BulbulProcessor& p, double seconds, int channels,
                std::function<void (int block, juce::MidiBuffer&)> hook = nullptr,
-               juce::AudioBuffer<float>* keep = nullptr, const juce::AudioBuffer<float>* input = nullptr)
+               juce::AudioBuffer<float>* keep = nullptr)
 {
     const int blocks = (int) (seconds * kRate / kBlock);
     const int width = juce::jmax (channels, 2);
@@ -67,13 +36,6 @@ Result render (BulbulProcessor& p, double seconds, int channels,
         juce::MidiBuffer midi;
         if (hook) hook (b, midi);
         buf.clear();
-        if (input != nullptr)
-            for (int c = 0; c < 2; ++c)
-                for (int i = 0; i < kBlock; ++i)
-                {
-                    const int s = b * kBlock + i;
-                    buf.setSample (c, i, s < input->getNumSamples() ? input->getSample (juce::jmin (c, input->getNumChannels() - 1), s) : 0.0f);
-                }
         p.processBlock (buf, midi);
         for (int c = 0; c < channels; ++c)
         {
@@ -97,8 +59,9 @@ void setP (BulbulProcessor& p, const juce::String& id, float v) { p.setParam (id
 std::unique_ptr<BulbulProcessor> fresh (int outChannels = 2)
 {
     auto p = std::make_unique<BulbulProcessor>();
-    p->setPlayConfigDetails (2, outChannels, kRate, kBlock);
+    p->setPlayConfigDetails (0, outChannels, kRate, kBlock);
     p->prepareToPlay (kRate, kBlock);
+    p->forceFreeClock = true;
     return p;
 }
 
@@ -132,80 +95,62 @@ void note (juce::MidiBuffer& m, int n, bool on, float vel = 0.8f)
 }
 
 //==============================================================================
+struct Demo { const char* file; const char* sound; double seconds; std::function<void (BulbulProcessor&, int)> hook; };
+
 int renderDemos (const juce::File& dir)
 {
     dir.createDirectory();
-    const auto guitar = guitarPhrase (kRate, 26.0);
-    writeWav (dir.getChildFile ("00_source_guitar_phrase.wav"), guitar);
-
-    struct Demo { const char* file; const char* sound; double seconds; std::function<void (BulbulProcessor&, int, juce::MidiBuffer&)> hook; bool useGuitar = false; float inputMix = 0.0f; };
     const int B = blocksFor (1.0);
-    // slow chords: (block, notes)
-    auto chords = [B] (BulbulProcessor&, int b, juce::MidiBuffer& m, std::vector<std::vector<int>> seq, double every)
-    {
-        const int len = (int) (every * B);
-        if (b % len != 0) return;
-        const int k = b / len;
-        if (k > 0) for (int n : seq[(size_t) ((k - 1) % seq.size())]) note (m, n, false);
-        for (int n : seq[(size_t) (k % seq.size())]) note (m, n, true);
-    };
-    const std::vector<std::vector<int>> prog { { 48, 55, 64 }, { 45, 52, 60 }, { 41, 48, 57 }, { 43, 50, 59 } };
-
     std::vector<Demo> demos {
-        { "01_leash_strict_to_feral.wav", "Dawn Organ", 36.0, [&] (BulbulProcessor& p, int b, juce::MidiBuffer& m)
-            {
-                if (b == 0) { setP (p, "drone", 0); setP (p, "voices", 3); setP (p, "release", 2.5f); setP (p, "partials", 40); setP (p, "spread", 1.0f); }
-                chords (p, b, m, prog, 6.0);
-                setP (p, "leash", juce::jlimit (0.0f, 1.0f, (float) b / (float) (B * 30)));
-            } },
-        { "02_nightingale.wav", "Nightingale", 28.0, nullptr },
-        { "03_dawn_chorus.wav", "Dawn Chorus", 30.0, nullptr },
-        { "04_syrinx_regimes_sweep.wav", "Two Throats", 40.0, [&] (BulbulProcessor& p, int b, juce::MidiBuffer&)
-            { setP (p, "syrinx", juce::jlimit (0.0f, 1.0f, (float) b / (float) (B * 36))); } },
-        { "05_pentatonic_rain.wav", "Pentatonic Rain", 28.0, nullptr },
-        { "06_feral_swarm.wav", "Feral Swarm", 26.0, nullptr },
-        { "07_rule_110.wav", "Rule 110", 24.0, nullptr },
-        { "08_doppler_flock.wav", "Doppler Flock", 26.0, nullptr },
-        { "09_tempered_bells.wav", "Tempered Bells", 30.0, [&] (BulbulProcessor& p, int b, juce::MidiBuffer& m)
-            {
-                if (b == 0) setP (p, "drone", 0);
-                static const int mel[] = { 72, 76, 79, 74, 77, 81, 72, 67, 69, 76, 84, 79 };
-                const int len = (int) (2.2 * B);
-                if (b % len == 0) { const int k = b / len; note (m, mel[k % 12], true, 0.9f); note (m, mel[k % 12] - 12, true, 0.6f); }
-            } },
-        { "10_sample_ghost_guitar.wav", "Sample Ghost", 26.0, nullptr, true },
-        { "11_sample_leash_guitar.wav", "Sample Leash", 26.0, [&] (BulbulProcessor& p, int b, juce::MidiBuffer&)
-            { setP (p, "leash", juce::jlimit (0.0f, 1.0f, 0.2f + 0.8f * (float) b / (float) (B * 22))); }, true },
-        { "12_niche_seeker_with_guitar.wav", "Niche Seeker", 26.0, nullptr, false, 0.6f },
-        { "13_crushed_mirror.wav", "Crushed Mirror", 24.0, nullptr },
-        { "14_folded_light.wav", "Folded Light", 30.0, nullptr },
-        { "15_chaotic_corvid.wav", "Chaotic Corvid", 24.0, nullptr },
+        { "01_morning_glass.wav", "Morning Glass", 40.0, nullptr },
+        { "02_dawn_chorus_stagger_low_first.wav", "Dawn Chorus", 64.0, nullptr },
+        { "03_very_slow_light_release_infinite.wav", "Very Slow Light", 90.0, [B] (BulbulProcessor& p, int b) { if (b == 0) p.setParam ("density", 0.04f, false); } },
+        { "04_infinite_organ.wav", "Infinite Organ", 60.0, nullptr },
+        { "05_turing_dorian_lock.wav", "Turing Dorian", 32.0, [B] (BulbulProcessor& p, int b) { p.setParam ("lock", b < B * 12 ? 0.2f : 1.0f, false); } },
+        { "06_locked_bells.wav", "Locked Bells", 32.0, nullptr },
+        { "07_19edo_rain.wav", "19-EDO Rain", 30.0, nullptr },
+        { "08_bohlen_pierce_ice.wav", "Bohlen-Pierce Ice", 40.0, nullptr },
+        { "09_maqam_rast.wav", "Maqam Rast", 30.0, nullptr },
+        { "10_harmonic_choir.wav", "Harmonic Choir", 45.0, nullptr },
+        { "11_swell_of_insects.wav", "Swell of Insects", 40.0, nullptr },
+        { "12_forest_call_and_reply.wav", "Forest Call and Reply", 35.0, nullptr },
+        { "13_undertone_bells.wav", "Undertone Bells", 35.0, nullptr },
+        { "14_doppler_flock.wav", "Doppler Flock", 35.0, nullptr },
+        { "15_kumoi_mist.wav", "Kumoi Mist", 45.0, nullptr },
     };
-
     for (auto& d : demos)
     {
         auto p = fresh (2);
         const int idx = p->findFactory (d.sound);
         if (idx < 0) { std::cout << "  missing sound " << d.sound << std::endl; ++failures; continue; }
         p->chooseFactory (idx);
-        setP (*p, "droneNote", 48);
-        if (d.useGuitar) p->loadSampleBuffer (guitar, kRate, "guitar phrase");
-        const bool feedInput = d.inputMix > 0.0f || juce::String (d.sound).startsWith ("Niche");
+        if (juce::String (d.sound) == "Dawn Chorus") p->setParam ("cycle", 16.0f, false);   // a 32 s dawn at 2 s a bar
         juce::AudioBuffer<float> out;
         BulbulProcessor& pr = *p;
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
-        auto r = render (pr, d.seconds, 2, [&] (int b, juce::MidiBuffer& m) { if (d.hook) d.hook (pr, b, m); }, &out, feedInput ? &guitar : nullptr);
+        auto r = render (pr, d.seconds, 2, [&] (int b, juce::MidiBuffer&) { if (d.hook) d.hook (pr, b); }, &out);
         const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
-        normalise (out, d.inputMix > 0.0f ? 0.6f : 0.8f);
-        if (d.inputMix > 0.0f)
-            for (int c = 0; c < 2; ++c)
-                for (int i = 0; i < out.getNumSamples() && i < guitar.getNumSamples(); ++i)
-                    out.addSample (c, i, guitar.getSample (c, i) * d.inputMix);
+        normalise (out, 0.8f);
         writeWav (dir.getChildFile (d.file), out);
         std::cout << "  " << d.file << "  peak " << r.peak << "  cpu " << juce::String (100.0 * ms / (d.seconds * 1000.0), 1) << " %" << std::endl;
         check (r.finite && r.peak > 1.0e-3f, juce::String ("demo sounds: ") + d.file);
     }
     return failures;
+}
+
+int countNoteOns (BulbulProcessor& p, double seconds, std::vector<int>* notes = nullptr)
+{
+    int count = 0;
+    const int blocks = (int) (seconds * kRate / kBlock);
+    juce::AudioBuffer<float> buf (2, kBlock);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::MidiBuffer midi;
+        buf.clear();
+        p.processBlock (buf, midi);
+        for (const auto m : midi) if (m.getMessage().isNoteOn()) { ++count; if (notes) notes->push_back (m.getMessage().getNoteNumber()); }
+    }
+    return count;
 }
 } // namespace
 
@@ -220,16 +165,15 @@ int main (int argc, char** argv)
         return f == 0 ? 0 : 1;
     }
 
-    const auto guitar = guitarPhrase (44100.0, 6.0);
-
     std::cout << "Output formats" << std::endl;
     for (int o = 0; o < bulbul::kNumOutputChoices; ++o)
     {
         const int ch = bulbul::outputChannels (o);
         auto p = fresh (bulbul::kMaxOut);
-        p->chooseFactory (p->findFactory ("Slow Vortex"));
+        p->chooseFactory (p->findFactory ("Spectral Vortex"));
+        setP (*p, "density", 4.0f); setP (*p, "attack", 0.05f);
         setP (*p, "output", (float) o);
-        auto r = render (*p, 2.0, bulbul::kMaxOut);
+        auto r = render (*p, 3.0, bulbul::kMaxOut);
         int beyond = 0; for (int c = ch; c < bulbul::kMaxOut; ++c) if (r.rms[(size_t) c] > 1.0e-6) ++beyond;
         check (r.finite && r.peak < 1.0f && sounding (r) >= juce::jmin (ch, 2) && beyond == 0,
                bulbul::outputNames()[o] + ": " + juce::String (sounding (r)) + " of " + juce::String (ch) + " ch sound, peak " + juce::String (r.peak, 3));
@@ -238,14 +182,100 @@ int main (int argc, char** argv)
     std::cout << "Factory sounds" << std::endl;
     {
         auto p = fresh (2);
-        p->loadSampleBuffer (guitar, 44100.0, "guitar");
         for (int i = 0; i < p->numFactorySounds(); ++i)
         {
             p->chooseFactory (i);
-            const bool needsInput = (int) p->getParam ("source") == bulbul::SrcLive || (int) p->getParam ("nicheMode") != bulbul::NicheOff;
-            auto r = render (*p, 3.0, 2, nullptr, nullptr, needsInput ? &guitar : nullptr);
+            auto r = render (*p, 6.0, 2);
             check (r.finite && r.peak < 1.0f && r.peak > 1.0e-3f, p->factoryCell (i).name + ": peak " + juce::String (r.peak, 3));
         }
+    }
+
+    std::cout << "Clock and density" << std::endl;
+    {
+        auto p = fresh (2);
+        p->chooseFactory (p->findFactory ("Morning Glass"));
+        setP (*p, "clock", (float) bulbul::ClockFree); setP (*p, "density", 5.0f); setP (*p, "turns", 0.0f); setP (*p, "burst", 0.0f);
+        const int n = countNoteOns (*p, 20.0);
+        check (n > 70 && n < 130, "Free at 5 / s: " + juce::String (n) + " events in 20 s (about 100)");
+        setP (*p, "density", 0.001f); setP (*p, "startNote", 0.0f);
+        auto q = fresh (2);
+        q->chooseFactory (q->findFactory ("Morning Glass"));
+        setP (*q, "clock", (float) bulbul::ClockFree); setP (*q, "density", 0.001f);
+        const int m = countNoteOns (*q, 20.0);
+        check (m <= 2, "Free at 1 every 17 min: " + juce::String (m) + " event(s) in 20 s, the first from Start with a note");
+        auto s = fresh (2);
+        s->chooseFactory (s->findFactory ("Turing Dorian"));
+        setP (*s, "density", 30.0f); setP (*s, "grid", 1.0f); setP (*s, "lock", 0.0f);
+        const int k = countNoteOns (*s, 10.0);
+        check (k >= 75 && k <= 82, "Sync, 1/16 at 120 BPM, full density: " + juce::String (k) + " events in 10 s (80 steps)");
+    }
+
+    std::cout << "Lock" << std::endl;
+    {
+        auto p = fresh (2);
+        p->chooseFactory (p->findFactory ("Turing Dorian"));
+        setP (*p, "density", 30.0f); setP (*p, "lock", 1.0f); setP (*p, "steps", 1.0f);   // 8 steps, always fires
+        std::vector<int> notes;
+        countNoteOns (*p, 12.0, &notes);
+        bool loops = notes.size() > 40;
+        for (size_t i = 16; i + 8 < notes.size(); ++i) if (notes[i] != notes[i + 8]) loops = false;
+        check (loops, "Lock 100 %, 8 steps: the notes repeat every 8 events");
+        auto q = fresh (2);
+        q->chooseFactory (q->findFactory ("Turing Dorian"));
+        setP (*q, "density", 30.0f); setP (*q, "lock", 0.0f);
+        std::vector<int> n2; countNoteOns (*q, 12.0, &n2);
+        int same = 0; for (size_t i = 16; i + 8 < n2.size(); ++i) if (n2[i] == n2[i + 8]) ++same;
+        check (same < (int) n2.size() / 2, "Lock 0 %: no fixed loop (" + juce::String (same) + " repeats)");
+    }
+
+    std::cout << "Scales" << std::endl;
+    {
+        int bad = 0;
+        for (int sc = 0; sc < (int) bulbul::scales().size(); ++sc)
+        {
+            auto p = fresh (2);
+            p->chooseFactory (p->findFactory ("Turing Dorian"));
+            setP (*p, "scale", (float) sc); setP (*p, "density", 20.0f); setP (*p, "detune", 0.0f); setP (*p, "octaves", 0.0f);
+            auto r = render (*p, 2.0, 2);
+            if (! r.finite || r.peak <= 1.0e-3f || r.peak >= 1.0f) { ++bad; std::cout << "    " << bulbul::scales()[(size_t) sc].name << " peak " << r.peak << std::endl; }
+        }
+        check (bad == 0, "every scale (" + juce::String ((int) bulbul::scales().size()) + ") sounds safely");
+        // 12-TET scale notes stay in the scale (MIDI out): D Dorian has no C#, D#, F#, G#, A#
+        auto p = fresh (2);
+        p->chooseFactory (p->findFactory ("Turing Dorian"));
+        setP (*p, "density", 30.0f); setP (*p, "detune", 0.0f); setP (*p, "octaves", 0.0f);
+        std::vector<int> notes; countNoteOns (*p, 8.0, &notes);
+        int out = 0; for (int nn : notes) { const int pc = nn % 12; if (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10) ++out; }
+        check (! notes.empty() && out == 0, "D Dorian: " + juce::String ((int) notes.size()) + " notes, " + juce::String (out) + " outside the scale");
+        setP (*p, "invert", 1.0f);
+        std::vector<int> inv; countNoteOns (*p, 8.0, &inv);
+        int inside = 0; for (int nn : inv) { const int pc = nn % 12; if (! (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10)) ++inside; }
+        check (! inv.empty() && inside == 0, "Invert: " + juce::String ((int) inv.size()) + " notes, all outside D Dorian");
+    }
+
+    std::cout << "Envelope" << std::endl;
+    {
+        auto p = fresh (2);
+        p->chooseFactory (p->findFactory ("Morning Glass"));
+        setP (*p, "clock", (float) bulbul::ClockFree); setP (*p, "density", 0.001f);
+        setP (*p, "attack", 0.01f); setP (*p, "hold", 0.2f); setP (*p, "release", bulbul::kReleaseInfinite); setP (*p, "envVary", 0.0f);
+        render (*p, 1.0, 2);
+        auto r = render (*p, 20.0, 2);
+        check (r.rms[0] > 1.0e-3, "Release infinite: the first note still sounds 20 s later");
+        setP (*p, "release", 0.2f);
+        auto q = fresh (2);
+        q->chooseFactory (q->findFactory ("Morning Glass"));
+        setP (*q, "clock", (float) bulbul::ClockFree); setP (*q, "density", 0.001f);
+        setP (*q, "attack", 0.01f); setP (*q, "hold", 0.2f); setP (*q, "release", 0.2f); setP (*q, "envVary", 0.0f);
+        render (*q, 2.0, 2);
+        auto r2 = render (*q, 1.0, 2);
+        check (r2.peak < 1.0e-4f, "Release 0.2 s: silence after the note");
+        auto v = fresh (2);
+        v->chooseFactory (v->findFactory ("Morning Glass"));
+        setP (*v, "clock", (float) bulbul::ClockFree); setP (*v, "density", 20.0f); setP (*v, "voices", 4.0f);
+        setP (*v, "release", bulbul::kReleaseInfinite); setP (*v, "stealFade", 0.1f);
+        auto r3 = render (*v, 4.0, 2);
+        check (r3.finite && r3.peak < 1.0f && v->engine.viewVoices.load() <= 5, "Voices 4, infinite release, 20 / s: at most 4 voices plus one fading (" + juce::String (v->engine.viewVoices.load()) + ")");
     }
 
     std::cout << "Determinism" << std::endl;
@@ -254,91 +284,51 @@ int main (int argc, char** argv)
         for (auto* out : { &a, &b })
         {
             auto p = fresh (2);
-            p->chooseFactory (p->findFactory ("Feral Swarm"));
-            setP (*p, "song", 0.5f);
-            render (*p, 3.0, 2, nullptr, out);
+            p->chooseFactory (p->findFactory ("Dawn Chorus"));
+            render (*p, 4.0, 2, nullptr, out);
         }
         float diff = 0.0f;
         for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) diff = juce::jmax (diff, std::abs (a.getSample (c, i) - b.getSample (c, i)));
         check (diff < 1.0e-6f, "same settings and seed give the same sound (max diff " + juce::String (diff) + ")");
-
         auto p = fresh (2);
-        p->chooseFactory (p->findFactory ("Feral Swarm"));
-        setP (*p, "song", 0.5f);
+        p->chooseFactory (p->findFactory ("Dawn Chorus"));
         p->mutate();
         juce::AudioBuffer<float> c;
-        render (*p, 3.0, 2, nullptr, &c);
+        render (*p, 4.0, 2, nullptr, &c);
         float d2 = 0.0f;
         for (int i = 0; i < a.getNumSamples(); ++i) d2 = juce::jmax (d2, std::abs (a.getSample (0, i) - c.getSample (0, i)));
-        check (d2 > 1.0e-3f, "Mutate (a new seed) changes the wild behaviour");
-    }
-
-    std::cout << "Notes" << std::endl;
-    {
-        auto p = fresh (2);
-        p->chooseFactory (p->findFactory ("Dawn Organ"));
-        setP (*p, "drone", 0); setP (*p, "release", 0.2f);
-        auto r = render (*p, 2.0, 2, [] (int b, juce::MidiBuffer& m) { if (b == 5) note (m, 60, true); if (b == 100) note (m, 60, false); });
-        auto r2 = render (*p, 1.0, 2);
-        check (r.peak > 0.01f && r2.peak < 1.0e-4f, "a note sounds, then rests after its release");
-        auto r3 = render (*p, 1.0, 2, [] (int b, juce::MidiBuffer& m) { if (b == 0) for (int n = 48; n < 60; ++n) note (m, n, true); });
-        check (r3.finite && r3.peak < 1.0f, "twelve notes at once (voice stealing) stay safe");
+        check (d2 > 1.0e-3f, "New seed changes the draws");
     }
 
     std::cout << "Extremes" << std::endl;
     {
         auto p = fresh (bulbul::kMaxOut);
-        p->loadSampleBuffer (guitar, 44100.0, "guitar");
         for (int pass = 0; pass < 3; ++pass)
         {
             for (auto* prm : p->getParameters())
                 if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
                 {
                     const auto id = rp->getParameterID();
-                    if (id == "out" || id == "padX" || id == "padY" || id == "attack" || id == "release") continue;
+                    if (id == "out" || id == "padX" || id == "padY") continue;
                     rp->setValueNotifyingHost (pass == 0 ? 1.0f : pass == 1 ? 0.0f : (float) ((id.hashCode() & 0xff) / 255.0));
                 }
-            auto r = render (*p, 2.0, bulbul::kMaxOut, [] (int b, juce::MidiBuffer& m) { if (b == 1) { note (m, 30, true); note (m, 100, true); } }, nullptr, &guitar);
+            auto r = render (*p, 3.0, bulbul::kMaxOut);
             check (r.finite && r.peak < 1.0f, "every setting at " + juce::String (pass == 0 ? "maximum" : pass == 1 ? "minimum" : "random") + ": peak " + juce::String (r.peak, 3));
         }
     }
 
-    std::cout << "Leash" << std::endl;
-    {
-        // strict: the series stays exactly harmonic (no partial moves)
-        auto p = fresh (2);
-        p->chooseFactory (p->findFactory ("Dawn Organ"));
-        render (*p, 1.0, 2);
-        float maxDev = 0.0f;
-        for (int j = 0; j < 24; ++j)
-        {
-            const float f = p->engine.viewFreq[(size_t) j].load();
-            const float f0 = p->engine.viewFreq[0].load();
-            if (f0 > 0) maxDev = juce::jmax (maxDev, std::abs (f / f0 - std::round (f / f0)));
-        }
-        check (maxDev < 0.01f, "Leash 0: partials stay on the harmonic series (deviation " + juce::String (maxDev, 4) + ")");
-        setP (*p, "leash", 1.0f);
-        render (*p, 3.0, 2);
-        float dev2 = 0.0f;
-        for (int j = 1; j < 24; ++j)
-        {
-            const float f = p->engine.viewFreq[(size_t) j].load(), f0 = p->engine.viewFreq[0].load();
-            if (f0 > 0 && f > 0) dev2 = juce::jmax (dev2, std::abs (f / f0 - std::round (f / f0)));
-        }
-        check (dev2 > 0.05f, "Leash 100 %: partials leave the series (deviation " + juce::String (dev2, 3) + ")");
-    }
-
     std::cout << "CPU (one core, 48 kHz)" << std::endl;
-    for (auto [name, out] : { std::pair<const char*, int> { "Feral Swarm", 0 }, { "Dawn Chorus", 11 }, { "Feral Swarm", bulbul::kStemsChoice } })
+    for (auto [name, out] : { std::pair<const char*, int> { "Swell of Insects", 0 }, { "Spectral Vortex", 11 }, { "Swell of Insects", bulbul::kStemsChoice } })
     {
         auto p = fresh (bulbul::kMaxOut);
         p->chooseFactory (p->findFactory (name));
-        setP (*p, "partials", 128); setP (*p, "voices", 1);
+        setP (*p, "partials", 128); setP (*p, "voices", 16); setP (*p, "density", 20.0f); setP (*p, "release", 10.0f);
         setP (*p, "output", (float) out);
+        render (*p, 2.0, bulbul::kMaxOut);
         const auto t0 = juce::Time::getMillisecondCounterHiRes();
         render (*p, 5.0, bulbul::kMaxOut);
         const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
-        std::cout << "  " << name << ", 128 partials, " << bulbul::outputNames()[out] << ": " << juce::String (ms / 50.0, 1) << " %" << std::endl;
+        std::cout << "  " << name << ", 16 voices x 7 partials (pool of 128), " << bulbul::outputNames()[out] << ": " << juce::String (ms / 50.0, 1) << " %" << std::endl;
     }
 
     std::cout << (failures == 0 ? "ALL OK" : juce::String (failures) + " FAILED") << std::endl;

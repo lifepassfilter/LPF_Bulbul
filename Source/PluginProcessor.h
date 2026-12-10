@@ -1,7 +1,6 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_audio_formats/juce_audio_formats.h>
 #include "BulbulEngine.h"
 #include "Library.h"
 #include "Factory.h"
@@ -24,9 +23,9 @@ public:
 
     const juce::String getName() const override { return JucePlugin_Name; }
     bool acceptsMidi() const override  { return true; }
-    bool producesMidi() const override { return false; }
+    bool producesMidi() const override { return true; }
     bool isMidiEffect() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    double getTailLengthSeconds() const override { return 8.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -39,11 +38,7 @@ public:
 
     //==========================================================================
     // Used by the editor (message thread)
-    bool loadSample (const juce::File&);
-    bool loadSampleBuffer (const juce::AudioBuffer<float>&, double rate, const juce::String& name);   // tests, demos
-    juce::String sampleName, samplePath;
-    float sampleSeconds = 0.0f;
-    std::vector<float> overviewEnergy, overviewCentroid;   // per display column, for the sample strip
+    bool forceFreeClock = false;     // tests and demos: ignore the host transport
 
     // Sounds: everything a sound holds, as parameter ID -> value
     using Sound = bulbul::Sound;
@@ -87,7 +82,7 @@ public:
     void updatePadNow() { applyPad (false); }
 
     // actions
-    void mutate();                                  // a new seed: a new wild behaviour
+    void mutate();                                  // a new seed: new draws for every event
     void setParam (const juce::String& id, float realValue, bool gesture = true);
     float getParam (const juce::String& id) const;
     juce::String describeNow() const;               // plain-language summary (screen readers, status)
@@ -110,9 +105,8 @@ private:
     void timerCallback() override;
     void applyPad (bool force);
     Sound blendCorners (float x, float y) const;
-    void modelReady (std::unique_ptr<bulbul::SpectralModel>, const juce::String& name, const juce::String& path);
 
-    juce::AudioFormatManager formatManager;
+    juce::MidiBuffer midiOut;
     juce::StringArray soundIDs;
     bulbul::Params params;
     std::vector<std::pair<juce::String, std::atomic<float>*>> raw;
