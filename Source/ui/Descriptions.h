@@ -2,6 +2,7 @@
 #pragma once
 #include <juce_core/juce_core.h>
 #include <map>
+#include "../Species.h"
 
 namespace bulbului
 {
@@ -10,6 +11,15 @@ inline juce::String describe (juce::String id)
     // the four LFOs share their sentences: l3_rate -> lfo_rate
     if (id.length() > 3 && id[0] == 'l' && juce::String ("1234").containsChar (id[1]) && id[2] == '_')
         id = "lfo" + id.fromFirstOccurrenceOf ("_", true, false);
+    // the species share their sentences: brd2_tempo -> gene_tempo (and the two family genes have their own)
+    {
+        int f = 0, slot = 0; juce::String gene;
+        if (bulbul::parseSpeciesID (id, f, slot, gene))
+            id = (gene == "g1" || gene == "g2") ? "gene_" + juce::String (bulbul::familyPrefix (f)) + "_" + gene : "gene_" + gene;
+        for (auto pre : { "ins", "frg", "brd" })
+            for (auto suf : { "On", "Level", "Tuned", "Strange" })
+                if (id == juce::String (pre) + suf) id = juce::String ("fam") + suf;
+    }
 
     static const std::map<juce::String, juce::String> d
     {
@@ -100,6 +110,42 @@ inline juce::String describe (juce::String id)
         { "lfo_dest",  "What this LFO moves." },
         { "lfo_rate",  "How fast the LFO swings (down to one cycle every 17 minutes)." },
         { "lfo_depth", "How far it swings, as a share of the destination's range. Negative turns the wave upside down." },
+        // habitat
+        { "hour",      "The time of day. Each family has its hours: insects all night and a little by day, frogs at night, birds at dawn (the chorus), by day and at dusk." },
+        { "dayFollow", "On: the day runs with the project (or by itself in Free), from Time of day, one day lasting Day length." },
+        { "dayLength", "How long a whole day lasts when it runs with the project." },
+        { "temp",      "Warm: the creatures call faster (insects and frogs most of all). Cold: slower." },
+        { "solo",      "Hear one layer alone: the atmosphere, the insects, the frogs or the birds." },
+        { "atmOn",     "The atmosphere: the note generator (pitch, spectrum, envelope, density pages), on or off." },
+        { "atmLevel",  "The level of the atmosphere." },
+        { "noise",     "Turns each partial of the atmosphere into a band of noise around its pitch. 0: pure partials. Up: whistling, breathing, then wind." },
+        { "focus",     "Each note starts as breath and narrows into a tone over this time. Off: the band stays as wide as Noise." },
+        { "breath",    "Each note opens into breath and closes into a tone again, over this cycle; high partials follow the low ones a little later." },
+        { "decor",     "Each speaker gets its own noise around the same pitches: the atmosphere surrounds you instead of sitting in the middle." },
+        { "famOn",     "This family on or off." },
+        { "famLevel",  "The level of this family." },
+        { "famTuned",  "0: the creatures call at their own pitches. 100 %: every call lands on the scale (Pitch page), a choir in tune." },
+        { "famStrange","Mutates the whole family: slower, lower, breathier, further from anything real." },
+        { "gene_on",   "This species lives in the habitat." },
+        { "gene_seed", "The species' seed: its name and the small details of its call." },
+        { "gene_kind", "The kind of call. Insects: chirp, trill, buzz, tick. Frogs: croak, whistle, quack, purr. Birds: singer, repeater, warbler, caller." },
+        { "gene_size", "Small creatures call high, large ones low." },
+        { "gene_tempo","How often it calls." },
+        { "gene_regular", "100 %: like a clock. Down: more and more irregular." },
+        { "gene_purity", "Pure: a clean tone. Down: grainy, then breathy." },
+        { "gene_complex", "How elaborate a call is: more pulses, a longer trill, a larger repertoire of syllables." },
+        { "gene_temper", "Soft or sharp: the attack of each pulse, its roughness, the edge of the voice." },
+        { "gene_ins_g1", "How fast the pulses of a chirp or trill go (for a buzz: how fast it buzzes)." },
+        { "gene_ins_g2", "How long each pulse lasts compared with the gap after it." },
+        { "gene_frg_g1", "The snout: where the voice resonates, from a low hollow croak to a nasal one." },
+        { "gene_frg_g2", "How fast the pulses of a croak or purr go." },
+        { "gene_brd_g1", "How often a bird repeats the syllable it has just sung." },
+        { "gene_brd_g2", "How many syllables a song has." },
+        { "gene_shapes", "Which syllable shapes this bird sings." },
+        { "gene_count", "How many individuals of this species live here. Each has its own place and timing." },
+        { "gene_dist", "Near or far: far ones are quieter and darker." },
+        { "gene_social", "Alone: each calls when it likes. Alternate: they take turns. Sync: they call together, on one pulse." },
+        { "gene_level", "The level of this species." },
         // views
         { "field",     "Time runs left to right, pitch goes up. Each voice is a line at its pitch with its partials above; the red line is now, and the dots right of it are the partials sounding. Below: the density curve over its cycle." },
         { "room",      "Where each partial is heard. Stereo: left to right. Other formats: the room seen from above, you in the middle." },

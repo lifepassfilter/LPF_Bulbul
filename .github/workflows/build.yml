@@ -106,9 +106,10 @@ jobs:
           make_latest: true
           body: |
             Bulbul by Life Pass Filter, listed in your host as "Bulbul (Life Pass Filter)".
-            A spectral generator: voices released on their own (synced or free, from 30 a second to one every
-            17 minutes), each a small spectrum on a pitch from a scale (modes, world, microtonal, off scale),
-            with Lock, a dawn-chorus density curve and MIDI out. Output from stereo to 20 channels
+            A generator of imaginary habitats: a breathing atmosphere (notes whose partials become bands of
+            noise) and invented creatures (insects, frogs, birds) grown from seeds and branches, living by the
+            hour and the temperature, free or tuned to a scale (modes, world, microtonal, off scale).
+            Lock, a dawn-chorus density curve and MIDI out. Output from stereo to 20 channels
             (rings, Ambisonics 1st-3rd order, 5.1 to 9.1.6, mix + band stems, one band per channel).
             Windows: VST3 + Standalone. macOS (Apple Silicon + Intel): VST3, AU + Standalone.
             Unsigned binaries: see "Install" in the README (macOS quarantine, Windows unblock).

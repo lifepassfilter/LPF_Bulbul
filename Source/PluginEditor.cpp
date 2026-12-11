@@ -1,5 +1,6 @@
 // Bulbul (Life Pass Filter) — editor. Widgets shared with Facet / Sediments, views of its own.
 #include "PluginEditor.h"
+#include <map>
 
 using namespace bulbului;
 
@@ -25,6 +26,13 @@ namespace
     {
         if (auto* s = settingsOf (c)) return s->display (h);
         return juce::Font (juce::FontOptions (h, juce::Font::bold));
+    }
+    // Families: a colour each (and a shape each, so colour is never the only cue)
+    juce::Colour familyColour (const Theme& t, int fam)
+    {
+        if (fam == bulbul::FInsects) return t.mod;
+        if (fam == bulbul::FFrogs)   return t.value.interpolatedWith (t.warn, 0.4f).brighter (0.1f);
+        return t.warn.interpolatedWith (t.text, 0.45f);
     }
     void focusRing (juce::Graphics& g, juce::Rectangle<float> r, const Theme& t)
     {
@@ -729,6 +737,9 @@ void FieldView::paint (juce::Graphics& g)
         juce::String s;
         s << "now " << bulbul::densityText (proc.engine.viewRate.load()) << "   " << proc.engine.viewVoices.load() << " voices   "
           << proc.engine.viewActive.load() << " partials";
+        if (proc.engine.viewIndivs.load() > 0)
+            s << "   " << bulbul::hourText (proc.engine.viewHour.load()) << "   "
+              << (proc.engine.viewCalling[0].load() + proc.engine.viewCalling[1].load() + proc.engine.viewCalling[2].load()) << " calling";
         if (! proc.engine.viewRunning.load()) s << "   WAITING FOR THE TRANSPORT";
         g.setColour (t.dim);
         g.setFont (bodyFont (*this, 12.0f, true));
@@ -786,6 +797,28 @@ void FieldView::paint (juce::Graphics& g)
             g.fillRoundedRectangle (x0, y - (h == 1 ? 2.5f : 1.0f), x1 - x0, h == 1 ? 5.0f : 2.0f, h == 1 ? 2.5f : 1.0f);
         }
     }
+    // the creatures' calls: insects as dotted lines, frogs as bars, birds as strokes
+    for (int k = 0; k < bulbul::kCallLog; ++k)
+    {
+        const auto& e = proc.engine.calls[(size_t) k];
+        const float t0 = e.t0.load();
+        if (t0 < 0.0f || now - t0 > window * 1.2f + 30.0f) continue;
+        const float t1v = e.t1.load();
+        const float x0 = xFor (t0), x1 = juce::jmax (x0 + 2.0f, xFor (t1v < 0.0f ? now : t1v));
+        if (x1 < plot.getX()) continue;
+        const int fam = juce::jlimit (0, 2, e.fam.load());
+        const float y = yFor (e.hz.load(), plot);
+        g.setColour (familyColour (t, fam).withAlpha (t1v < 0.0f ? 0.95f : 0.6f));
+        if (fam == bulbul::FInsects)
+            for (float x = x0; x <= x1; x += 4.0f) g.fillEllipse (x - 1.5f, y - 1.5f, 3.0f, 3.0f);
+        else if (fam == bulbul::FFrogs)
+            g.fillRect (x0, y - 4.0f, x1 - x0, 8.0f);
+        else
+        {
+            juce::Path p; p.startNewSubPath (x0, y + 3.0f); p.quadraticTo ((x0 + x1) * 0.5f, y - 6.0f, x1, y + 2.0f);
+            g.strokePath (p, juce::PathStrokeType (2.2f));
+        }
+    }
     g.restoreState();
 
     // now: the partials sounding
@@ -836,6 +869,288 @@ void FieldView::paint (juce::Graphics& g)
         g.setColour (t.warn);
         g.setFont (displayFont (*this, 13.0f));
         g.drawText ("LIMITER", plot.reduced (8.0f), juce::Justification::topRight);
+    }
+}
+
+
+//==============================================================================
+// Families: a colour each (and a shape each, so colour is never the only cue)
+//==============================================================================
+// (familyColour: see the top of this file)
+
+//==============================================================================
+// Garden: seed and branches
+//==============================================================================
+void Garden::Hit::paintButton (juce::Graphics& g, bool over, bool)
+{
+    const auto& t = themeOf (*this);
+    auto r = getLocalBounds().toFloat().reduced (2.0f);
+    if (hasKeyboardFocus (true)) { g.setColour (t.focus); g.drawEllipse (r, 2.5f); }
+    else if (over) { g.setColour (t.text.withAlpha (0.35f)); g.drawEllipse (r, 1.5f); }
+}
+
+Garden::Garden (BulbulProcessor& p) : proc (p)
+{
+    setTitle ("Seed and branches");
+    setFocusContainerType (FocusContainerType::focusContainer);
+    setAccessible (true);
+    seedHit.setTitle ("Seed");
+    seedHit.onClick = [this]
+    {
+        proc.backToSeed (si);
+        if (onAnnounce) onAnnounce ("Back to the seed: " + proc.speciesName (si));
+        repaint();
+    };
+    addAndMakeVisible (seedHit);
+    for (int b = 0; b < 8; ++b)
+    {
+        hits[(size_t) b].onClick = [this, b]
+        {
+            proc.auditionBranch (si, b);
+            if (onAnnounce) onAnnounce ("Branch " + juce::String (b + 1) + ": " + proc.branchName (si, b) + ". " + proc.speciesSummary (si));
+            repaint();
+        };
+        addAndMakeVisible (hits[(size_t) b]);
+    }
+    length.setSliderStyle (juce::Slider::LinearHorizontal);
+    length.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    length.setRange (0.05, 1.5, 0.01);
+    length.setValue (0.5, juce::dontSendNotification);
+    length.setTitle ("Branch length");
+    length.setDescription ("How far new branches stray from the seed: from cousins to another planet. Then Grow new branches.");
+    addAndMakeVisible (length);
+    growBtn.setTitle ("Grow new branches");
+    growBtn.setDescription ("Eight new mutations of the seed, at the branch length. Locked genes stay as they are.");
+    growBtn.onClick = [this]
+    {
+        proc.growBranches (si, (float) length.getValue());
+        refreshTitles();
+        if (onAnnounce) onAnnounce ("Eight new branches. Tab to a branch, Enter to hear it.");
+        repaint();
+    };
+    adoptBtn.setTitle ("Adopt as seed");
+    adoptBtn.setDescription ("The branch you hear becomes the seed, and new branches grow around it. The old seed goes to the lineage.");
+    adoptBtn.onClick = [this]
+    {
+        proc.adoptBranch (si);
+        refreshTitles();
+        if (onAnnounce) onAnnounce ("Adopted: " + proc.speciesName (si) + ". New branches around it.");
+        repaint();
+    };
+    newBtn.setTitle ("New species");
+    newBtn.setDescription ("A brand new species in this slot (locked genes kept). The one before goes to the lineage.");
+    newBtn.onClick = [this]
+    {
+        proc.randomSpecies (si);
+        refreshTitles();
+        if (onAnnounce) onAnnounce ("New species: " + proc.speciesSummary (si));
+        repaint();
+    };
+    adoptBtn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xfff0644d));
+    adoptBtn.setColour (juce::TextButton::textColourOffId, juce::Colour (0xff15181e));
+    for (auto* b : { &growBtn, &adoptBtn, &newBtn }) addAndMakeVisible (*b);
+    startTimerHz (8);
+}
+
+void Garden::setSpecies (int s)
+{
+    si = juce::jlimit (0, bulbul::kSpecies - 1, s);
+    if (proc.branches[(size_t) si][0].empty()) proc.growBranches (si, (float) length.getValue());
+    refreshTitles();
+    repaint();
+}
+
+void Garden::refreshTitles()
+{
+    juce::String all;
+    seedHit.setDescription ("The seed: " + proc.speciesSummary (si) + " Enter: back to it.");
+    for (int b = 0; b < 8; ++b)
+    {
+        const auto name = proc.branchName (si, b);
+        hits[(size_t) b].setTitle ("Branch " + juce::String (b + 1) + ", " + name);
+        hits[(size_t) b].setDescription ("Mutation " + juce::String (juce::roundToInt (proc.branchLength (si, b) * proc.lastLength[(size_t) si] * 100.0f))
+                                         + " %. Enter: hear it. Adopt as seed to keep it.");
+        all << name;
+    }
+    lastTitles = all;
+    adoptBtn.setEnabled (proc.auditioning[(size_t) si] >= 0);
+}
+
+void Garden::timerCallback()
+{
+    // the species changed by itself (another sound, a gene moved): it is the new seed, with fresh branches
+    if (++checkTicks >= 4)
+    {
+        checkTicks = 0;
+        const auto now = proc.speciesSound (si);
+        const int a = proc.auditioning[(size_t) si];
+        const auto& ref = a >= 0 ? proc.branches[(size_t) si][(size_t) a] : proc.seedSound[(size_t) si];
+        bool same = ! ref.empty();
+        for (auto& [id, v] : now) { const auto it = ref.find (id); if (it == ref.end() || std::abs (it->second - v) > 1.0e-4f) { same = false; break; } }
+        if (! same)
+        {
+            proc.auditioning[(size_t) si] = -1;
+            proc.growBranches (si, (float) length.getValue());
+            refreshTitles();
+        }
+    }
+    adoptBtn.setEnabled (proc.auditioning[(size_t) si] >= 0);
+    repaint();
+}
+
+void Garden::mouseEnter (const juce::MouseEvent&)
+{
+    if (auto* c = findParentComponentOfClass<Content>())
+        c->showHint ("Seed and branches", "The species in the middle, eight mutations around it. Click a branch to hear it, the seed to come back, Adopt to keep the branch.");
+}
+
+juce::Point<float> Garden::seedCentre() const
+{
+    return { getWidth() * 0.5f, 26.0f + (getHeight() - 26.0f - 64.0f) * 0.5f };
+}
+
+juce::Point<float> Garden::nodeCentre (int b) const
+{
+    const auto c = seedCentre();
+    const float a = (float) b / 8.0f * juce::MathConstants<float>::twoPi - juce::MathConstants<float>::halfPi + 0.2f;
+    const float L = 0.62f + 0.38f * proc.branchLength (si, b);
+    const float rx = getWidth() * 0.5f - 46.0f, ry = (getHeight() - 26.0f - 64.0f) * 0.5f - 30.0f;
+    return { c.x + std::cos (a) * rx * L, c.y + std::sin (a) * ry * L };
+}
+
+void Garden::resized()
+{
+    const auto c = seedCentre();
+    seedHit.setBounds (juce::Rectangle<int> (0, 0, 92, 92).withCentre (c.toInt()));
+    for (int b = 0; b < 8; ++b)
+        hits[(size_t) b].setBounds (juce::Rectangle<int> (0, 0, 50, 50).withCentre (nodeCentre (b).toInt()));
+    const int y = getHeight() - 60;
+    length.setBounds (12, y, getWidth() - 24, 22);
+    const int bw = (getWidth() - 24 - 12) / 3;
+    newBtn.setBounds (12, y + 26, bw, 28);
+    growBtn.setBounds (18 + bw, y + 26, bw, 28);
+    adoptBtn.setBounds (24 + bw * 2, y + 26, bw, 28);
+}
+
+void Garden::drawGlyph (juce::Graphics& g, const bulbul::Sound& genes, juce::Point<float> c, float w, juce::Colour col) const
+{
+    const int f = si / bulbul::kSlots, sl = si % bulbul::kSlots;
+    auto gene = [&] (const char* id, float def)
+    {
+        const auto it = genes.find (bulbul::speciesID (f, sl, id));
+        return it != genes.end() ? it->second : def;
+    };
+    const int seed = (int) gene ("seed", 1), kind = (int) gene ("kind", 0);
+    const float size = gene ("size", 0.5f), cx = gene ("complex", 0.5f), tempo = gene ("tempo", 0.5f);
+    juce::Path p;
+    const float x0 = c.x - w * 0.5f, h = w * 0.32f;
+    const float yb = c.y + h * (size - 0.5f) * 0.8f;
+    if (f == bulbul::FInsects)
+    {
+        const int n = kind == 2 ? 1 : 2 + (int) (cx * 6.0f);
+        const int groups = 2 + (int) (tempo * 2.0f);
+        for (int gi = 0; gi < groups; ++gi)
+            for (int k = 0; k < n; ++k)
+            {
+                const float x = x0 + (float) gi * w / (float) groups + (float) k * (kind == 2 ? 0.0f : 2.6f);
+                if (kind == 2) { p.addRoundedRectangle (x, yb - h * 0.25f, w / (float) groups * 0.7f, h * 0.5f, 2.0f); break; }
+                p.startNewSubPath (x, yb - h * 0.35f); p.lineTo (x, yb + h * 0.35f);
+            }
+    }
+    else if (f == bulbul::FFrogs)
+    {
+        const int n = kind == 1 ? 3 : 4 + (int) (cx * 8.0f);
+        for (int k = 0; k < n; ++k)
+        {
+            const float x = x0 + (float) k * w / (float) n;
+            const float hh = kind == 1 ? h * 0.15f : h * (0.25f + 0.25f * std::sin ((float) k / (float) n * 3.14f));
+            p.addRoundedRectangle (x, yb - hh, juce::jmax (1.5f, w / (float) n * 0.45f), hh * 2.0f, 1.0f);
+        }
+    }
+    else
+    {
+        float x = x0;
+        for (int k = 0; k < 4; ++k)
+        {
+            const int sh = (int) (bulbul::hash01 (seed, k, 501) * 6.0f);
+            const float ww = w / 5.0f, y = yb - h * (bulbul::hash01 (seed, k, 503) - 0.5f);
+            switch (sh)
+            {
+                case 1: p.startNewSubPath (x, y + h * 0.3f); p.lineTo (x + ww, y - h * 0.3f); break;
+                case 2: p.startNewSubPath (x, y - h * 0.3f); p.lineTo (x + ww, y + h * 0.3f); break;
+                case 3: p.startNewSubPath (x, y + h * 0.3f); p.quadraticTo (x + ww * 0.5f, y - h * 0.5f, x + ww, y + h * 0.3f); break;
+                case 4: p.startNewSubPath (x, y); for (int q = 1; q <= 4; ++q) p.lineTo (x + ww * (float) q / 4.0f, y + ((q & 1) ? -h * 0.2f : h * 0.2f)); break;
+                case 5: p.startNewSubPath (x, y); p.cubicTo (x + ww / 3.0f, y - h * 0.3f, x + ww * 2.0f / 3.0f, y + h * 0.3f, x + ww, y); break;
+                default: p.startNewSubPath (x, y); p.lineTo (x + ww, y); break;
+            }
+            x += ww * 1.25f;
+        }
+    }
+    g.setColour (col);
+    if (f == bulbul::FFrogs || (f == bulbul::FInsects && kind == 2)) g.fillPath (p);
+    else g.strokePath (p, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+void Garden::paint (juce::Graphics& g)
+{
+    const auto& t = themeOf (*this);
+    auto r = getLocalBounds().toFloat();
+    const auto frame = chamfer (r.reduced (0.5f), 16.0f);
+    g.setColour (t.panel);
+    g.fillPath (frame);
+    g.setColour (t.line);
+    g.strokePath (frame, juce::PathStrokeType (1.0f));
+    g.setColour (t.text);
+    g.setFont (displayFont (*this, 15.0f));
+    g.drawText ("SEED AND BRANCHES", juce::Rectangle<float> (14.0f, 6.0f, 240.0f, 20.0f), juce::Justification::centredLeft);
+    g.setColour (t.dim);
+    g.setFont (bodyFont (*this, 11.5f));
+    const float len = (float) length.getValue();
+    g.drawText ("Branch length: " + juce::String (len < 0.35f ? "cousins" : len < 0.9f ? "new species" : "another planet"),
+                juce::Rectangle<float> (200.0f, 6.0f, r.getWidth() - 214.0f, 20.0f), juce::Justification::centredRight);
+
+    const int f = si / bulbul::kSlots;
+    const auto col = familyColour (t, f);
+    const auto c = seedCentre();
+    const int sel = proc.auditioning[(size_t) si];
+    const bool present = proc.getParam (bulbul::speciesID (f, si % bulbul::kSlots, "on")) > 0.5f;
+    for (int b = 0; b < 8; ++b)
+    {
+        const auto n = nodeCentre (b);
+        g.setColour (b == sel ? col : t.line);
+        g.drawLine (c.x, c.y, n.x, n.y, b == sel ? 3.0f : 1.5f);
+    }
+    // the seed
+    g.setColour (t.panel2);
+    g.fillEllipse (c.x - 46.0f, c.y - 46.0f, 92.0f, 92.0f);
+    g.setColour (sel < 0 ? t.warn : col);
+    g.drawEllipse (c.x - 46.0f, c.y - 46.0f, 92.0f, 92.0f, sel < 0 ? 2.5f : 1.5f);
+    const auto& seedGenes = sel < 0 || proc.seedSound[(size_t) si].empty() ? proc.speciesSound (si) : proc.seedSound[(size_t) si];
+    drawGlyph (g, seedGenes, { c.x, c.y + 14.0f }, 54.0f, col.withAlpha (present ? 1.0f : 0.4f));
+    {
+        const int seedNum = (int) (seedGenes.count (bulbul::speciesID (f, si % bulbul::kSlots, "seed")) ? seedGenes.at (bulbul::speciesID (f, si % bulbul::kSlots, "seed")) : 1.0f);
+        const auto name = bulbul::latinName (f, seedNum);
+        g.setColour (t.text);
+        g.setFont (bodyFont (*this, 11.5f, true).italicised());
+        g.drawFittedText (name.replaceCharacter (' ', '\n'), juce::Rectangle<int> ((int) c.x - 44, (int) c.y - 34, 88, 30), juce::Justification::centred, 2, 0.8f);
+        g.setColour (t.dim);
+        g.setFont (bodyFont (*this, 10.0f));
+        g.drawText (present ? "seed" : "empty slot", juce::Rectangle<float> (c.x - 40.0f, c.y + 26.0f, 80.0f, 12.0f), juce::Justification::centred);
+    }
+    // the branches
+    for (int b = 0; b < 8; ++b)
+    {
+        const auto n = nodeCentre (b);
+        const float rad = b == sel ? 24.0f : 20.0f;
+        g.setColour (t.panel2);
+        g.fillEllipse (n.x - rad, n.y - rad, rad * 2.0f, rad * 2.0f);
+        g.setColour (b == sel ? t.warn : t.line.brighter (0.2f));
+        g.drawEllipse (n.x - rad, n.y - rad, rad * 2.0f, rad * 2.0f, b == sel ? 2.5f : 1.2f);
+        drawGlyph (g, proc.branches[(size_t) si][(size_t) b], n, rad * 1.4f, col.withAlpha (b == sel ? 1.0f : 0.75f));
+        g.setColour (b == sel ? t.text : t.dim);
+        g.setFont (bodyFont (*this, 10.0f).italicised());
+        const float ty = n.y < c.y ? n.y - rad - 13.0f : n.y + rad + 1.0f;
+        g.drawText (proc.branchName (si, b).fromFirstOccurrenceOf (" ", false, false), juce::Rectangle<float> (n.x - 50.0f, ty, 100.0f, 12.0f), juce::Justification::centred);
     }
 }
 
@@ -898,6 +1213,7 @@ void RoomView::paint (juce::Graphics& g)
             g.setColour (streamColour (t, v).withAlpha (0.3f + 0.7f * a));
             g.fillEllipse (x - 2.0f - 3.0f * a, y - 2.0f - 3.0f * a, 4.0f + 6.0f * a, 4.0f + 6.0f * a);
         }
+        drawCreatures (g, t, area, {}, 0.0f, true);
         return;
     }
 
@@ -924,6 +1240,34 @@ void RoomView::paint (juce::Graphics& g)
         g.setColour (streamColour (t, v).withAlpha (0.3f + 0.7f * a));
         const float s = 3.0f + 6.0f * a + (el > 0.2f ? 2.0f : 0.0f);
         g.fillEllipse (x - s * 0.5f, y - s * 0.5f, s, s);
+    }
+    drawCreatures (g, t, area, c, rad, false);
+}
+
+// Every individual: a circle (insect), a diamond (frog) or a triangle (bird); bigger while it calls
+void RoomView::drawCreatures (juce::Graphics& g, const Theme& t, juce::Rectangle<float> area, juce::Point<float> c, float rad, bool lane)
+{
+    for (int i = 0; i < bulbul::kIndiv; ++i)
+    {
+        const int fam = proc.engine.viewIndFam[(size_t) i].load();
+        if (fam < 0) continue;
+        const float az = juce::degreesToRadians (proc.engine.viewIndAz[(size_t) i].load());
+        const float d = juce::jlimit (0.0f, 1.2f, proc.engine.viewIndDist[(size_t) i].load());
+        const float amp = proc.engine.viewIndAmp[(size_t) i].load();
+        float x, y;
+        if (lane)
+        {
+            x = area.getCentreX() + juce::jlimit (-1.0f, 1.0f, std::sin (az)) * area.getWidth() * 0.47f;
+            y = area.getY() + 10.0f + (1.0f - juce::jlimit (0.0f, 1.0f, (d - 0.4f) / 0.6f)) * (area.getHeight() - 20.0f) * 0.25f + (float) fam * area.getHeight() * 0.22f;
+        }
+        else { x = c.x + std::sin (az) * d * rad; y = c.y - std::cos (az) * d * rad; }
+        const float s = amp > 0.0f ? 8.0f + 5.0f * amp : 6.0f;
+        g.setColour (familyColour (t, fam).withAlpha (amp > 0.0f ? 1.0f : 0.45f));
+        juce::Path p;
+        if (fam == bulbul::FInsects) p.addEllipse (x - s * 0.5f, y - s * 0.5f, s, s);
+        else if (fam == bulbul::FFrogs) { p.startNewSubPath (x, y - s * 0.6f); p.lineTo (x + s * 0.6f, y); p.lineTo (x, y + s * 0.6f); p.lineTo (x - s * 0.6f, y); p.closeSubPath(); }
+        else p.addTriangle (x, y - s * 0.6f, x + s * 0.55f, y + s * 0.45f, x - s * 0.55f, y + s * 0.45f);
+        if (amp > 0.0f) g.fillPath (p); else g.strokePath (p, juce::PathStrokeType (1.5f));
     }
 }
 
@@ -1099,11 +1443,11 @@ namespace
 {
     const char* helpQuick[] =
     {
-        "1   Put Bulbul on a track and press play: it releases voices on its own. Each voice is a small spectrum of partials on a pitch from the scale.",
-        "2   DENSITY sets how often, from 30 a second down to one every 17 minutes. Sync to project lands them on a grid; Free spreads them like birds.",
-        "3   LOCK goes from always new (0) to a loop of 4 to 64 steps (100 %). NEW SEED draws again. Release at its end is infinite: voices last until a new one takes their place.",
-        "4   Pick a root and a scale on the PITCH page: modes, world scales, chromatic, off scale or microtonal. The DENSITY OVER TIME curve and STAGGER make a dawn chorus.",
-        "5   More channels: SPACE & OUT > Output, then set the track's channel count. The voices also go out as MIDI notes."
+        "1   Put Bulbul on a track and press play. Two worlds sound together: the ATMOSPHERE (a note generator whose partials can breathe as bands of noise) and invented creatures: insects, frogs and birds.",
+        "2   HABITAT: the time of day (each family has its hours), the temperature (warm = faster calls), the atmosphere's Noise, Focus and Breath, and each family's level, Tuned (calls on the scale) and Strange.",
+        "3   SPECIES: three species per family. The seed sits in the middle, eight mutated branches around it. Click a branch to hear it, Adopt to keep it, lock the genes you love. The genes shape every call.",
+        "4   The atmosphere has the earlier pages: PITCH (root and scale, shared with Tuned creatures), SPECTRUM, ENVELOPE & DENSITY (Lock, the dawn curve), SPACE and LFOS.",
+        "5   More channels: SPACE & OUT > Output, then set the track's channel count. Notes and calls also go out as MIDI (atmosphere on its channel, insects, frogs and birds on the next three)."
     };
     const char* helpKeys[][2] =
     {
@@ -1113,7 +1457,7 @@ namespace
         { "M  or right-click", "MIDI learn" },
         { "[  /  ]", "previous / next sound" },
         { "N  /  S", "new seed / say what is happening" },
-        { "1 to 5  (with Ctrl)", "open a page" },
+        { "1 to 7  (with Ctrl)", "open a page" },
         { "P", "preset menu" },
         { "H  /  D  /  Esc", "this help / display / close" }
     };
@@ -1176,7 +1520,7 @@ void HelpPanel::paint (juce::Graphics& g)
 // Content
 //==============================================================================
 Content::Content (BulbulProcessor& p, Settings& s)
-    : proc (p), settings (s), field (p), room (p), envView (p), pad (p),
+    : proc (p), settings (s), field (p), room (p), garden (p), envView (p), pad (p),
       lockSpaceT (p, "lockSpace", "Lock space"), lockPitchT (p, "lockPitch", "Lock pitch"),
       xK (p, "padX", "X", "Pad X"), yK (p, "padY", "Y", "Pad Y"), glideK (p, "glide", "Glide"),
       displayPanel (s), helpPanel (s)
@@ -1230,13 +1574,56 @@ Content::Content (BulbulProcessor& p, Settings& s)
     main.addAndMakeVisible (field);
     main.addAndMakeVisible (room);
 
-    juce::TextButton* tabs[] = { &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo };
+    auto tabs = tabButtons();
     for (int i = 0; i < kTabs; ++i)
     {
-        tabs[i]->setClickingTogglesState (false);
-        tabs[i]->setRadioGroupId (101);
-        button (*tabs[i], tabs[i]->getButtonText().toLowerCase() + " page", "Shows the " + tabs[i]->getButtonText().toLowerCase() + " page.", [this, i] { showTab (i); });
+        tabs[(size_t) i]->setClickingTogglesState (false);
+        tabs[(size_t) i]->setRadioGroupId (101);
+        button (*tabs[(size_t) i], tabs[(size_t) i]->getButtonText().toLowerCase() + " page", "Shows the " + tabs[(size_t) i]->getButtonText().toLowerCase() + " page.", [this, i] { showTab (i); });
     }
+
+    // ---- HABITAT
+    worldS.add<Knob> (p, "hour", "Time of day");
+    worldS.add<Toggle> (p, "dayFollow", "Day runs", "Day follows the project");
+    dayLenK = &worldS.add<Knob> (p, "dayLength", "Day length", "Length of a day");
+    worldS.add<Knob> (p, "temp", "Temperature");
+    worldS.add<Choice> (p, "solo", "Solo");
+    main.addAndMakeVisible (worldS);
+    atmS.add<Toggle> (p, "atmOn", "On", "Atmosphere on");
+    atmS.add<Knob> (p, "atmLevel", "Level", "Atmosphere level");
+    atmS.add<Knob> (p, "noise", "Noise");
+    focusK = &atmS.add<Knob> (p, "focus", "Focus");
+    breathK = &atmS.add<Knob> (p, "breath", "Breath");
+    decorK = &atmS.add<Knob> (p, "decor", "Decorrelate");
+    main.addAndMakeVisible (atmS);
+    for (int f = 0; f < bulbul::kFamilies; ++f)
+    {
+        const juce::String pre (bulbul::familyPrefix (f)), fn = bulbul::familyName (f);
+        famS[(size_t) f] = std::make_unique<Section> (juce::String (13 + f), fn.toUpperCase(), 2, 92, 96);
+        auto& sec = *famS[(size_t) f];
+        sec.add<Toggle> (p, pre + "On", "On", fn + " on");
+        sec.add<Knob> (p, pre + "Level", "Level", fn + " level");
+        sec.add<Knob> (p, pre + "Tuned", "Tuned", fn + " tuned to the scale");
+        sec.add<Knob> (p, pre + "Strange", "Strange", fn + " strange");
+        main.addAndMakeVisible (sec);
+    }
+
+    // ---- SPECIES
+    for (int f = 0; f < bulbul::kFamilies; ++f)
+    {
+        auto& b = famBtns[(size_t) f];
+        b.setButtonText (bulbul::familyName (f).toUpperCase());
+        b.setClickingTogglesState (false);
+        button (b, bulbul::familyName (f), "Shows the " + bulbul::familyName (f).toLowerCase() + " of this habitat.", [this, f] { selectSpecies (f, 0); });
+    }
+    for (int k = 0; k < bulbul::kSlots; ++k)
+        button (slotBtns[(size_t) k], "Species " + juce::String (k + 1), "Opens this species: its seed, branches and genes.", [this, k] { selectSpecies (specFamily, k); });
+    main.addAndMakeVisible (garden);
+    garden.onAnnounce = [this] (const juce::String& t) { announce (t); syncSpeciesUi(); };
+    main.addAndMakeVisible (genesS);
+    lockLabel.setText ("LOCK", juce::dontSendNotification);
+    sylLabel.setText ("SYLLABLES", juce::dontSendNotification);
+    for (auto* l : { &lockLabel, &sylLabel }) { l->setFont (bodyFont (*this, 12.0f, true)); main.addAndMakeVisible (*l); }
 
     // ---- PITCH
     pitchS.add<Choice> (p, "root", "Root");
@@ -1359,6 +1746,7 @@ Content::Content (BulbulProcessor& p, Settings& s)
     };
 
     settings.addListener (this);
+    selectSpecies (bulbul::FBirds, 0);
     showTab (0);
     soundChanged();
     startTimerHz (10);
@@ -1417,14 +1805,115 @@ void Content::closePanels()
 void Content::showTab (int t)
 {
     tab = juce::jlimit (0, kTabs - 1, t);
-    juce::TextButton* tabs[] = { &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo };
-    for (int i = 0; i < kTabs; ++i) tabs[i]->setToggleState (i == tab, juce::dontSendNotification);
-    pitchS.setVisible (tab == 0);
-    specS.setVisible (tab == 1); lensS.setVisible (tab == 1);
-    envS.setVisible (tab == 2); envView.setVisible (tab == 2); densS.setVisible (tab == 2);
-    spaceS.setVisible (tab == 3); multiS.setVisible (tab == 3);
-    lfoS.setVisible (tab == 4); morphS.setVisible (tab == 4);
+    auto tabs = tabButtons();
+    for (int i = 0; i < kTabs; ++i) tabs[(size_t) i]->setToggleState (i == tab, juce::dontSendNotification);
+    worldS.setVisible (tab == 0); atmS.setVisible (tab == 0);
+    for (auto& f : famS) f->setVisible (tab == 0);
+    for (auto& b : famBtns) b.setVisible (tab == 1);
+    for (auto& b : slotBtns) b.setVisible (tab == 1);
+    garden.setVisible (tab == 1); genesS.setVisible (tab == 1); lockLabel.setVisible (tab == 1);
+    for (auto& b : lockBtns) b->setVisible (tab == 1);
+    sylLabel.setVisible (tab == 1 && specFamily == bulbul::FBirds);
+    for (auto& b : sylBtns) b->setVisible (tab == 1 && specFamily == bulbul::FBirds);
+    pitchS.setVisible (tab == 2);
+    specS.setVisible (tab == 3); lensS.setVisible (tab == 3);
+    envS.setVisible (tab == 4); envView.setVisible (tab == 4); densS.setVisible (tab == 4);
+    spaceS.setVisible (tab == 5); multiS.setVisible (tab == 5);
+    lfoS.setVisible (tab == 6); morphS.setVisible (tab == 6);
+    if (tab == 1) syncSpeciesUi();
     resized();
+}
+
+//==============================================================================
+// The species page
+//==============================================================================
+void Content::selectSpecies (int family, int slot)
+{
+    specFamily = juce::jlimit (0, bulbul::kFamilies - 1, family);
+    specSlot = juce::jlimit (0, bulbul::kSlots - 1, slot);
+    const int si = BulbulProcessor::speciesIndex (specFamily, specSlot);
+    garden.setSpecies (si);
+    if (builtSpecies != si) buildGenes();
+    showTab (tab);
+}
+
+void Content::buildGenes()
+{
+    const int f = specFamily, sl = specSlot;
+    builtSpecies = BulbulProcessor::speciesIndex (f, sl);
+    auto id = [f, sl] (const char* g) { return bulbul::speciesID (f, sl, g); };
+    const juce::String who = bulbul::familySingular (f) + " " + juce::String (sl + 1) + " ";
+    genesS.clear();
+    genesS.setTitleText ("GENES  " + bulbul::familyName (f).toUpperCase() + " " + juce::String (sl + 1));
+    genesS.add<Choice> (proc, id ("kind"), "Call", who + "call");
+    for (auto g : { "size", "tempo", "regular", "purity", "complex", "temper" })
+        genesS.add<Knob> (proc, id (g), bulbul::geneLabel (f, g), who + bulbul::geneLabel (f, g).toLowerCase());
+    genesS.add<Knob> (proc, id ("g1"), bulbul::familyGeneName (f, 0), who + bulbul::familyGeneName (f, 0).toLowerCase());
+    genesS.add<Knob> (proc, id ("g2"), bulbul::familyGeneName (f, 1), who + bulbul::familyGeneName (f, 1).toLowerCase());
+    genesS.add<Knob> (proc, id ("count"), "Individuals", who + "individuals");
+    genesS.add<Knob> (proc, id ("dist"), "Distance", who + "distance");
+    genesS.add<Choice> (proc, id ("social"), "Social", who + "sociability");
+    genesS.add<Knob> (proc, id ("level"), "Level", who + "level");
+    genesS.add<Toggle> (proc, id ("on"), "Present", who + "present");
+    genesS.resized();
+
+    for (auto& b : lockBtns) main.removeChildComponent (b.get());
+    for (auto& b : sylBtns) main.removeChildComponent (b.get());
+    lockBtns.clear(); sylBtns.clear();
+    const int si = builtSpecies;
+    for (auto& gene : bulbul::mutableGenes())
+    {
+        static const std::map<juce::String, juce::String> shortName { { "kind", "Call" }, { "size", "Size" }, { "tempo", "Tempo" }, { "regular", "Reg." },
+            { "purity", "Pure" }, { "complex", "Cplx" }, { "temper", "Tmpr" }, { "shapes", "Syll." } };
+        const juce::String shortText = shortName.count (gene) ? shortName.at (gene) : bulbul::geneLabel (f, gene).upToFirstOccurrenceOf (" ", false, false).substring (0, 5);
+        auto b = std::make_unique<juce::TextButton> (shortText);
+        b->setClickingTogglesState (true);
+        b->setTitle ("Lock " + bulbul::geneLabel (f, gene));
+        b->setDescription ("While locked, branches and New species never change this gene.");
+        b->onClick = [this, si, gene, f, raw = b.get()] { proc.setGeneLocked (si, gene, raw->getToggleState()); announce ((raw->getToggleState() ? "Locked: " : "Unlocked: ") + bulbul::geneLabel (f, gene)); };
+        b->addMouseListener (this, false);
+        main.addAndMakeVisible (*b);
+        lockBtns.push_back (std::move (b));
+    }
+    const auto names = bulbul::syllableNames();
+    for (int k = 0; k < names.size(); ++k)
+    {
+        auto b = std::make_unique<juce::TextButton> (names[k]);
+        b->setClickingTogglesState (true);
+        b->setTitle ("Syllable " + names[k]);
+        b->setDescription ("Which syllable shapes this bird may sing.");
+        b->onClick = [this, k, sid = id ("shapes"), raw = b.get()]
+        {
+            int m = (int) proc.getParam (sid);
+            m = raw->getToggleState() ? (m | (1 << k)) : (m & ~(1 << k));
+            if (m == 0) { m = 1 << k; raw->setToggleState (true, juce::dontSendNotification); }
+            proc.setParam (sid, (float) m);
+        };
+        b->addMouseListener (this, false);
+        main.addAndMakeVisible (*b);
+        sylBtns.push_back (std::move (b));
+    }
+    syncSpeciesUi();
+}
+
+void Content::syncSpeciesUi()
+{
+    for (int f = 0; f < bulbul::kFamilies; ++f) famBtns[(size_t) f].setToggleState (f == specFamily, juce::dontSendNotification);
+    for (int k = 0; k < bulbul::kSlots; ++k)
+    {
+        const int si = BulbulProcessor::speciesIndex (specFamily, k);
+        const bool on = proc.getParam (bulbul::speciesID (specFamily, k, "on")) > 0.5f;
+        auto& b = slotBtns[(size_t) k];
+        const auto text = on ? proc.speciesName (si) : juce::String ("(empty: New species)");
+        if (b.getButtonText() != text) b.setButtonText (text);
+        b.setToggleState (k == specSlot, juce::dontSendNotification);
+        b.setDescription (proc.speciesSummary (si));
+    }
+    const int si = BulbulProcessor::speciesIndex (specFamily, specSlot);
+    for (int k = 0; k < (int) lockBtns.size(); ++k)
+        lockBtns[(size_t) k]->setToggleState (proc.geneLocked (si, bulbul::mutableGenes()[k]), juce::dontSendNotification);
+    const int m = (int) proc.getParam (bulbul::speciesID (specFamily, specSlot, "shapes"));
+    for (int k = 0; k < (int) sylBtns.size(); ++k) sylBtns[(size_t) k]->setToggleState (((m >> k) & 1) != 0, juce::dontSendNotification);
 }
 
 void Content::soundChanged()
@@ -1446,7 +1935,7 @@ bool Content::keyPressed (const juce::KeyPress& k)
     if (k.getModifiers().isCommandDown())
     {
         const auto c = k.getKeyCode();
-        if (c >= '1' && c <= '5') { showTab (c - '1'); return true; }
+        if (c >= '1' && c <= '7') { showTab (c - '1'); return true; }
         return false;
     }
     switch (k.getTextCharacter())
@@ -1492,6 +1981,20 @@ void Content::timerCallback()
     const bool steady = (int) proc.getParam ("shape") == bulbul::ShapeSteady;
     cycleK->setDimmed (steady); amountK->setDimmed (steady);
     stealK->setDimmed (false);
+
+    // habitat page
+    dayLenK->setDimmed (proc.getParam ("dayFollow") < 0.5f);
+    const bool noisy = proc.getParam ("noise") > 0.0f;
+    focusK->setDimmed (! noisy); breathK->setDimmed (! noisy); decorK->setDimmed (! noisy);
+    for (int f = 0; f < bulbul::kFamilies; ++f)
+    {
+        int n = 0;
+        for (int k = 0; k < bulbul::kSlots; ++k) if (proc.getParam (bulbul::speciesID (f, k, "on")) > 0.5f) ++n;
+        const int calling = proc.engine.viewCalling[(size_t) f].load();
+        famS[(size_t) f]->setNote (n == 0 ? juce::String ("NONE") : calling > 0 ? juce::String (calling) + " CALLING" : juce::String (n) + " SPECIES");
+    }
+    worldS.setNote (bulbul::hourText (proc.engine.viewHour.load()).toUpperCase());
+    if (tab == 1) syncSpeciesUi();
 
     const int need = proc.engine.viewOutChannels.load(), have = proc.engine.viewTrackChannels.load();
     multiS.setNote (have < need ? "TRACK: " + juce::String (need) + " CH" : juce::String());
@@ -1573,11 +2076,31 @@ void Content::resized()
     field.setBounds (310, 64, 690, 376);
     room.setBounds (1008, 64, 260, 376);
 
-    juce::TextButton* tabs[] = { &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo };
     int tx = 12;
-    for (auto* b : tabs) { b->setBounds (tx, 448, 190, 30); tx += 194; }
+    for (auto* b : tabButtons()) { b->setBounds (tx, 448, 176, 30); tx += 180; }
 
     const juce::Rectangle<int> page (12, 486, getWidth() - 24, 310);
+    {
+        // HABITAT
+        int x = page.getX();
+        worldS.setBounds (x, page.getY(), worldS.preferredWidth(), 240); x += worldS.preferredWidth() + 8;
+        atmS.setBounds (x, page.getY(), atmS.preferredWidth(), 240); x += atmS.preferredWidth() + 8;
+        for (auto& f : famS) { f->setBounds (x, page.getY(), f->preferredWidth(), 240); x += f->preferredWidth() + 8; }
+        // SPECIES
+        int y = page.getY();
+        for (auto& b : famBtns) { b.setBounds (page.getX(), y, 200, 30); y += 34; }
+        y += 6;
+        for (auto& b : slotBtns) { b.setBounds (page.getX(), y, 200, 40); y += 44; }
+        garden.setBounds (page.getX() + 208, page.getY(), 424, page.getHeight());
+        const int gx = garden.getRight() + 8;
+        genesS.setBounds (gx, page.getY(), genesS.preferredWidth(), 230);
+        int lx = gx + 64;
+        lockLabel.setBounds (gx + 4, page.getY() + 236, 60, 24);
+        for (auto& b : lockBtns) { b->setBounds (lx, page.getY() + 236, 52, 26); lx += 54; }
+        lx = gx + 80;
+        sylLabel.setBounds (gx + 4, page.getY() + 270, 76, 26);
+        for (auto& b : sylBtns) { b->setBounds (lx, page.getY() + 270, 84, 26); lx += 88; }
+    }
     pitchS.setBounds (page.getX(), page.getY(), pitchS.preferredWidth(), 240);
     specS.setBounds (page.getX(), page.getY(), specS.preferredWidth(), 240);
     lensS.setBounds (page.getX() + specS.preferredWidth() + 8, page.getY(), lensS.preferredWidth(), 240);

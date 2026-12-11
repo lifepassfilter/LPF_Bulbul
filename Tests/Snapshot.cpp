@@ -43,12 +43,19 @@ int main (int argc, char** argv)
     proc.setParam ("cycle", 16.0f);
     proc.setParam ("l1_on", 1.0f); proc.setParam ("l2_on", 1.0f);
     run (20.0, 2);
-    const char* pages[] = { "1_pitch", "2_spectrum", "3_envelope_density", "4_space", "5_lfos_morph" };
-    for (int i = 0; i < 5; ++i) { content->showTab (i); run (0.5, 2); shot (pages[i]); }
-    proc.chooseFactory (proc.findFactory ("Very Slow Light")); proc.setParam ("density", 0.05f); content->showTab (2); run (30.0, 2); shot ("3b_slow_light");
+    const char* pages[] = { "0_habitat", "0b_species", "1_pitch", "2_spectrum", "3_envelope_density", "4_space", "5_lfos_morph" };
+    for (int i = 2; i < 7; ++i) { content->showTab (i); run (0.5, 2); shot (pages[i]); }
+    proc.chooseFactory (proc.findFactory ("Very Slow Light")); proc.setParam ("density", 0.05f); content->showTab (4); run (30.0, 2); shot ("3b_slow_light");
     proc.chooseFactory (proc.findFactory ("Spectral Vortex"));
     proc.setParam ("output", 17.0f); proc.setParam ("height", 2.0f); proc.setParam ("density", 2.0f);
-    content->showTab (3); run (8.0, 12); shot ("4b_space_714");
+    content->showTab (5); run (8.0, 12); shot ("4b_space_714");
+    proc.setParam ("output", 0.0f);
+    // v0.3: the habitat
+    proc.chooseFactory (proc.findFactory ("Island Dawn"));
+    proc.setParam ("dayFollow", 0.0f); proc.setParam ("hour", 6.3f);
+    content->showTab (0); run (20.0, 2); shot ("0_habitat");
+    content->showTab (1); proc.auditionBranch (bulbul::kSlots * bulbul::FBirds, 2); run (6.0, 2); shot ("0b_species");
+    proc.setParam ("output", 17.0f); content->showTab (0); run (8.0, 12); shot ("0c_habitat_714");
     proc.setParam ("output", 0.0f);
     for (int th = 1; th < 4; ++th) { settings->theme = th; settings->changed(); content->showTab (0); run (0.3, 2); shot ("theme" + juce::String (th)); }
     settings->theme = 0; settings->changed();

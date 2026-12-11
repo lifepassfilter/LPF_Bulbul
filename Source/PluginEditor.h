@@ -144,6 +144,7 @@ public:
         return *c;
     }
     void addGap() { cells.emplace_back (nullptr); }
+    void clear() { for (auto& c : cells) if (c != nullptr) removeChildComponent (c.get()); cells.clear(); }
     void setNote (const juce::String& n) { if (n != note) { note = n; repaint(); } }
     void setTitleText (const juce::String& t) { title = t; setTitle (t); repaint(); }
     int preferredWidth() const  { return cols * cw + 20; }
@@ -215,6 +216,7 @@ public:
     void paint (juce::Graphics&) override;
     void mouseEnter (const juce::MouseEvent&) override;
 private:
+    void drawCreatures (juce::Graphics&, const Theme&, juce::Rectangle<float> area, juce::Point<float> centre, float radius, bool lane);
     void timerCallback() override { repaint(); }
     BulbulProcessor& proc;
 };
@@ -241,6 +243,40 @@ private:
     int k;
     std::array<float, 120> hist {};
     int head = 0;
+};
+
+//==============================================================================
+// Seed and branches: one species in the middle, eight mutations around it. Every branch is a
+// button (Tab reaches them; Enter plays it). Branch length, Grow and Adopt below.
+class Garden : public juce::Component, private juce::Timer
+{
+public:
+    explicit Garden (BulbulProcessor&);
+    void setSpecies (int si);
+    int  species() const { return si; }
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseEnter (const juce::MouseEvent&) override;
+    std::function<void (const juce::String&)> onAnnounce;
+private:
+    struct Hit : public juce::Button
+    {
+        Hit() : juce::Button ({}) { setWantsKeyboardFocus (true); }
+        void paintButton (juce::Graphics&, bool, bool) override;
+    };
+    void timerCallback() override;
+    juce::Point<float> nodeCentre (int b) const;
+    juce::Point<float> seedCentre() const;
+    void drawGlyph (juce::Graphics&, const bulbul::Sound& genes, juce::Point<float> c, float w, juce::Colour) const;
+    void refreshTitles();
+    BulbulProcessor& proc;
+    int si = bulbul::kSlots * bulbul::FBirds;
+    Hit seedHit;
+    std::array<Hit, 8> hits;
+    juce::Slider length;
+    juce::TextButton growBtn { "GROW NEW BRANCHES" }, adoptBtn { "ADOPT AS SEED" }, newBtn { "NEW SPECIES" };
+    juce::String lastTitles;
+    int checkTicks = 0;
 };
 
 //==============================================================================
@@ -341,9 +377,29 @@ private:
     Section trigS { "01", "TRIGGER", 3, 90, 96 };
 
     // pages
-    static constexpr int kTabs = 5;
-    juce::TextButton tabPitch { "PITCH" }, tabSpec { "SPECTRUM & LENSES" }, tabEnv { "ENVELOPE & DENSITY" },
+    static constexpr int kTabs = 7;
+    juce::TextButton tabHabitat { "HABITAT" }, tabSpecies { "SPECIES" },
+                     tabPitch { "PITCH" }, tabSpec { "SPECTRUM & LENSES" }, tabEnv { "ENVELOPE & DENSITY" },
                      tabSpace { "SPACE & OUT" }, tabLfo { "LFOS & MORPH" };
+    std::array<juce::TextButton*, kTabs> tabButtons() { return { &tabHabitat, &tabSpecies, &tabPitch, &tabSpec, &tabEnv, &tabSpace, &tabLfo }; }
+
+    // HABITAT
+    Section worldS { "11", "WORLD", 3, 92, 96 };
+    Section atmS { "12", "ATMOSPHERE", 3, 92, 96 };
+    std::array<std::unique_ptr<Section>, bulbul::kFamilies> famS;
+    Knob* dayLenK = nullptr; Knob* focusK = nullptr; Knob* breathK = nullptr; Knob* decorK = nullptr;
+
+    // SPECIES
+    std::array<juce::TextButton, bulbul::kFamilies> famBtns;
+    std::array<juce::TextButton, bulbul::kSlots> slotBtns;
+    Garden garden;
+    Section genesS { "16", "GENES", 7, 84, 96 };
+    std::vector<std::unique_ptr<juce::TextButton>> lockBtns, sylBtns;
+    juce::Label lockLabel, sylLabel;
+    int specFamily = bulbul::FBirds, specSlot = 0, builtSpecies = -1;
+    void selectSpecies (int family, int slot);
+    void buildGenes();
+    void syncSpeciesUi();
     Section pitchS { "02", "PITCH", 6, 118, 96 };
     Section specS { "03", "SPECTRUM", 4, 100, 96 };
     Section lensS { "04", "LENSES", 4, 100, 96 };

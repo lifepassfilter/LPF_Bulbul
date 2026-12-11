@@ -72,7 +72,7 @@ namespace
     const juce::StringArray& sessionOnlyIDs()
     {
         static const juce::StringArray ids { "glide", "out", "padX", "padY", "lockSpace", "lockPitch", "midiOut", "midiChannel", "keysRoot",
-                                             "output", "frontCentre", "useCentre", "lfe" };
+                                             "output", "frontCentre", "useCentre", "lfe", "solo" };
         return ids;
     }
     bool isLocationParam (const juce::String& id)     // "Lock space" keeps these
@@ -186,6 +186,58 @@ juce::AudioProcessorValueTreeState::ParameterLayout BulbulProcessor::createLayou
     add (new APB (pid ("lockPitch"), "Lock Pitch", false));
     add (new APF (pid ("out"), "Out", NR (-60.0f, 6.0f, 0.1f), 0.0f, dbAttr()));
 
+    // Habitat: the world
+    add (new APF (pid ("hour"), "Time Of Day", NR (0.0f, 24.0f, 0.01f), 5.5f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return hourText (v); })));
+    add (new APB (pid ("dayFollow"), "Day Follows The Project", false));
+    add (new APF (pid ("dayLength"), "Length Of A Day", skewed (0.5f, 240.0f, 8.0f, 0.01f), 8.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 10.0f ? juce::String (v, 1) + " min" : juce::String (juce::roundToInt (v)) + " min"; })));
+    add (new APF (pid ("temp"), "Temperature", NR (0.0f, 40.0f, 0.1f), 22.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return juce::String (v, 1) + juce::String::fromUTF8 (" \xc2\xb0""C"); })));
+    add (new APC (pid ("solo"), "Solo", soloNames(), SoloNone));
+
+    // Atmosphere: the note generator, its partials as noise bands
+    add (new APB (pid ("atmOn"), "Atmosphere On", true));
+    add (new APF (pid ("atmLevel"), "Atmosphere Level", NR (-60.0f, 6.0f, 0.1f), 0.0f, dbAttr()));
+    add (new APF (pid ("noise"), "Noise", unit, 0.0f, pctAttr()));
+    add (new APF (pid ("focus"), "Focus", skewed (0.0f, 30.0f, 3.0f, 0.001f), 0.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? juce::String ("off") : secondsText (v, 0); })));
+    add (new APF (pid ("breath"), "Breath", skewed (0.0f, 60.0f, 10.0f, 0.001f), 0.0f,
+                  juce::AudioParameterFloatAttributes().withStringFromValueFunction ([] (float v, int) { return v < 0.05f ? juce::String ("off") : secondsText (v, 0); })));
+    add (new APF (pid ("decor"), "Decorrelate", unit, 0.8f, pctAttr()));
+
+    // The three families and their species
+    for (int f = 0; f < kFamilies; ++f)
+    {
+        const juce::String pre (familyPrefix (f)), fn = familyName (f);
+        add (new APB (pid (pre + "On"), fn + " On", true));
+        add (new APF (pid (pre + "Level"), fn + " Level", NR (-60.0f, 6.0f, 0.1f), 0.0f, dbAttr()));
+        add (new APF (pid (pre + "Tuned"), fn + " Tuned", unit, 0.6f, pctAttr()));
+        add (new APF (pid (pre + "Strange"), fn + " Strange", unit, 0.0f, pctAttr()));
+        for (int s = 0; s < kSlots; ++s)
+        {
+            const juce::String n = familySingular (f) + " " + juce::String (s + 1) + " ";
+            auto id = [&] (const char* g) { return pid (speciesID (f, s, g)); };
+            const float d = (float) s / 2.0f;
+            add (new APB (id ("on"), n + "Present", false));
+            add (new API (id ("seed"), n + "Seed", 1, 9999, 100 + f * 37 + s * 11));
+            add (new APC (id ("kind"), n + "Call", kindNames (f), s % 4));
+            add (new APF (id ("size"), n + "Size", unit, 0.3f + 0.3f * d, pctAttr()));
+            add (new APF (id ("tempo"), n + "Tempo", unit, 0.55f, pctAttr()));
+            add (new APF (id ("regular"), n + "Regularity", unit, 0.6f, pctAttr()));
+            add (new APF (id ("purity"), n + "Purity", unit, 0.7f, pctAttr()));
+            add (new APF (id ("complex"), n + "Complexity", unit, 0.5f, pctAttr()));
+            add (new APF (id ("temper"), n + "Temper", unit, 0.35f, pctAttr()));
+            add (new APF (id ("g1"), n + familyGeneName (f, 0), unit, 0.5f, pctAttr()));
+            add (new APF (id ("g2"), n + familyGeneName (f, 1), unit, 0.5f, pctAttr()));
+            add (new API (id ("shapes"), n + "Syllables", 0, 63, 63));
+            add (new API (id ("count"), n + "Individuals", 0, kMaxIndiv, 3));
+            add (new APF (id ("dist"), n + "Distance", unit, 0.5f, pctAttr()));
+            add (new APC (id ("social"), n + "Sociability", socialNames(), SocialAlone));
+            add (new APF (id ("level"), n + "Level", NR (-30.0f, 6.0f, 0.1f), 0.0f, dbAttr()));
+        }
+    }
+
     // LFOs
     static const int defDest[] = { DDensity, DTilt, DOrbit, DShimmer };
     for (int i = 1; i <= kLfos; ++i)
@@ -216,6 +268,16 @@ BulbulProcessor::BulbulProcessor()
       apvts (*this, nullptr, "BULBUL", createLayout())
 {
     for (auto& c : ccMap) c.store (-1);
+    for (int fam = 0; fam < kFamilies; ++fam)
+    {
+        const juce::String pre (familyPrefix (fam));
+        const char* suf[] = { "Level", "Tuned", "Strange", "On" };
+        for (int k = 0; k < 4; ++k) famRaw[(size_t) fam][(size_t) k] = apvts.getRawParameterValue (pre + suf[k]);
+        for (int s = 0; s < kSlots; ++s)
+            for (int k = 0; k < geneIDs().size(); ++k)
+                spRaw[(size_t) (fam * kSlots + s)][(size_t) k] = apvts.getRawParameterValue (speciesID (fam, s, geneIDs()[k]));
+    }
+    for (int si = 0; si < kSpecies; ++si) auditioning[(size_t) si] = -1;
     for (auto* prm : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
         {
@@ -232,7 +294,7 @@ BulbulProcessor::BulbulProcessor()
 
     for (int c = 0; c < 4; ++c) { cornerNames[(size_t) c] = {}; cornerStored[(size_t) c] = false; }
 
-    chooseFactory (juce::jmax (0, findFactory ("Morning Glass")));
+    chooseFactory (juce::jmax (0, findFactory ("Breathing Marsh")));
     previousSound.clear(); previousName.clear();
     lastPadX = getParam ("padX"); lastPadY = getParam ("padY");
     lastBlend.clear();
@@ -305,6 +367,28 @@ void BulbulProcessor::readParams (Params& p)
     p.startNote = b ("startNote"); p.invert = b ("invert"); p.weightRoot = b ("weightRoot"); p.densNotes = b ("densNotes");
     p.densPartials = b ("densPartials"); p.midiOut = b ("midiOut"); p.keysRoot = b ("keysRoot");
     p.orbitByPitch = b ("orbitByPitch"); p.dopplerWild = b ("dopplerWild"); p.frontCentre = b ("frontCentre"); p.useCentre = b ("useCentre"); p.lfe = b ("lfe");
+
+    // habitat
+    g.noise = f ("noise"); g.focus = f ("focus"); g.breath = f ("breath"); g.decor = f ("decor");
+    g.atmLevel = f ("atmLevel"); g.temp = f ("temp");
+    p.atmOn = b ("atmOn"); p.solo = i ("solo"); p.hour = f ("hour"); p.dayFollow = b ("dayFollow"); p.dayMinutes = f ("dayLength");
+    for (int fam = 0; fam < kFamilies; ++fam)
+    {
+        g.famLevel[fam] = *famRaw[(size_t) fam][0];
+        g.famTuned[fam] = *famRaw[(size_t) fam][1];
+        g.famStrange[fam] = *famRaw[(size_t) fam][2];
+        p.famOn[fam] = *famRaw[(size_t) fam][3] > 0.5f;
+    }
+    for (int si = 0; si < kSpecies; ++si)
+    {
+        auto& sp = p.sp[(size_t) si];
+        const auto& r = spRaw[(size_t) si];
+        auto v = [&r] (int k) { return r[(size_t) k]->load(); };
+        sp.on = v (0) > 0.5f; sp.seed = (int) std::lround (v (1)); sp.kind = (int) std::lround (v (2));
+        sp.size = v (3); sp.tempo = v (4); sp.regular = v (5); sp.purity = v (6); sp.complexity = v (7); sp.temper = v (8);
+        sp.g1 = v (9); sp.g2 = v (10); sp.shapes = (int) std::lround (v (11)); sp.count = (int) std::lround (v (12));
+        sp.dist = v (13); sp.social = (int) std::lround (v (14)); sp.levelDb = v (15);
+    }
 
     p.bpm = 120.0; p.ppq = 0.0; p.playing = true; p.hasHostClock = false;
     if (! forceFreeClock)
@@ -391,6 +475,13 @@ void BulbulProcessor::chooseSound (const Sound& s, const juce::String& name, int
     applySound (s);
     currentName = name;
     if (factoryIndex >= 0) currentFactory = factoryIndex;
+    for (int si = 0; si < kSpecies; ++si)                      // new species: their branches grow again when asked
+    {
+        auditioning[(size_t) si] = -1;
+        seedSound[(size_t) si].clear();
+        for (auto& b : branches[(size_t) si]) b.clear();
+        lineage[(size_t) si].clear();
+    }
     if (onSoundChanged) onSoundChanged();
 }
 
@@ -614,7 +705,195 @@ juce::String BulbulProcessor::describeNow() const
     s << ". " << engine.viewVoices.load() << " voices, " << engine.viewActive.load() << " partials sounding";
     if (getParam ("lock") > 0.0f) s << ". Lock " << juce::roundToInt (getParam ("lock") * 100.0f) << " %";
     if ((int) getParam ("shape") != ShapeSteady) s << ". " << shapeNames()[(int) getParam ("shape")] << " at " << juce::roundToInt (engine.viewCycle.load() * 100.0f) << " % of its cycle";
+    // the habitat
+    int species = 0;
+    for (int si = 0; si < kSpecies; ++si) if (getParam (speciesID (si / kSlots, si % kSlots, "on")) > 0.5f) ++species;
+    if (species > 0)
+    {
+        s << ". " << hourText (engine.viewHour.load()) << ", " << juce::String (getParam ("temp"), 0) << " degrees";
+        s << ". " << species << (species == 1 ? " species, " : " species, ") << engine.viewIndivs.load() << " individuals";
+        juce::StringArray now;
+        for (int f = 0; f < kFamilies; ++f)
+            if (const int n = engine.viewCalling[(size_t) f].load(); n > 0) now.add (juce::String (n) + " " + familyName (f).toLowerCase());
+        s << (now.isEmpty() ? juce::String (", all quiet") : ", calling now: " + now.joinIntoString (", "));
+    }
+    if (getParam ("noise") > 0.0f) s << ". Atmosphere noise " << juce::roundToInt (getParam ("noise") * 100.0f) << " %";
     return s;
+}
+
+//==============================================================================
+// The bestiary
+//==============================================================================
+juce::String BulbulProcessor::speciesName (int si) const
+{
+    const int f = si / kSlots, s = si % kSlots;
+    return latinName (f, (int) getParam (speciesID (f, s, "seed")));
+}
+
+juce::String BulbulProcessor::speciesSummary (int si) const
+{
+    const int f = si / kSlots, s = si % kSlots;
+    auto g = [&] (const char* id) { return getParam (speciesID (f, s, id)); };
+    if (g ("on") < 0.5f) return familySingular (f) + " " + juce::String (s + 1) + ": empty";
+    const auto kind = kindNames (f)[juce::jlimit (0, 3, (int) g ("kind"))];
+    auto word = [] (float v, const char* lo, const char* mid, const char* hi) { return juce::String (v < 0.33f ? lo : v < 0.66f ? mid : hi); };
+    juce::String t;
+    t << speciesName (si) << ": " << kind.toLowerCase() << ", " << word (g ("size"), "high", "middle", "low") << " voice, "
+      << word (g ("tempo"), "slow", "steady", "quick") << ", " << word (g ("purity"), "breathy", "grainy", "pure") << ". "
+      << (int) g ("count") << " individuals, " << socialNames()[(int) g ("social")].toLowerCase() << ".";
+    return t;
+}
+
+BulbulProcessor::Sound BulbulProcessor::speciesSound (int si) const
+{
+    const int f = si / kSlots, s = si % kSlots;
+    Sound out;
+    for (auto& gene : geneIDs()) { const auto id = speciesID (f, s, gene); out[id] = getParam (id); }
+    return out;
+}
+
+void BulbulProcessor::applySpeciesSound (const Sound& snd)
+{
+    for (auto& [id, v] : snd) setParam (id, v, true);
+}
+
+bool BulbulProcessor::geneLocked (int si, const juce::String& gene) const
+{
+    const int k = mutableGenes().indexOf (gene);
+    return k >= 0 && ((locks[(size_t) si] >> k) & 1u) != 0;
+}
+
+void BulbulProcessor::setGeneLocked (int si, const juce::String& gene, bool on)
+{
+    const int k = mutableGenes().indexOf (gene);
+    if (k < 0) return;
+    if (on) locks[(size_t) si] |= (1u << k); else locks[(size_t) si] &= ~(1u << k);
+}
+
+float BulbulProcessor::branchLength (int si, int b) const
+{
+    juce::ignoreUnused (si);
+    return 0.35f + 0.65f * (float) b / 7.0f;
+}
+
+juce::String BulbulProcessor::branchName (int si, int b) const
+{
+    const int f = si / kSlots;
+    const auto& br = branches[(size_t) si][(size_t) juce::jlimit (0, 7, b)];
+    const auto it = br.find (speciesID (f, si % kSlots, "seed"));
+    if (it == br.end()) return {};
+    const auto name = latinName (f, (int) it->second);
+    static const char* var[] = { "alba", "nocturna", "mirabilis", "lenta", "aurea", "minor", "errans", "obscura" };
+    const auto seedIt = seedSound[(size_t) si].find (speciesID (f, si % kSlots, "seed"));
+    const bool sameSeed = seedIt != seedSound[(size_t) si].end() && (int) seedIt->second == (int) it->second;
+    return sameSeed ? name.upToFirstOccurrenceOf (" ", false, false) + " var. " + var[b] : name;
+}
+
+void BulbulProcessor::growBranches (int si, float length)
+{
+    const int f = si / kSlots, s = si % kSlots;
+    lastLength[(size_t) si] = length;
+    if (auditioning[(size_t) si] < 0) seedSound[(size_t) si] = speciesSound (si);
+    const auto& base = seedSound[(size_t) si];
+    juce::Random rnd ((juce::int64) juce::Time::getHighResolutionTicks());
+    auto gauss = [&rnd] { float u = juce::jmax (1.0e-6f, rnd.nextFloat()), v = rnd.nextFloat(); return std::sqrt (-2.0f * std::log (u)) * std::cos (6.2831853f * v); };
+    for (int b = 0; b < 8; ++b)
+    {
+        Sound br = base;
+        const float d = juce::jlimit (0.02f, 1.5f, length * branchLength (si, b));
+        for (auto& gene : mutableGenes())
+        {
+            if (geneLocked (si, gene)) continue;
+            const auto id = speciesID (f, s, gene);
+            float v = br[id];
+            if (gene == "kind") { if (rnd.nextFloat() < d * 0.45f) v = (float) rnd.nextInt (4); }
+            else if (gene == "shapes")
+            {
+                int m = (int) v;
+                for (int k = 0; k < 6; ++k) if (rnd.nextFloat() < d * 0.3f) m ^= (1 << k);
+                if (m == 0) m = 1 << rnd.nextInt (6);
+                v = (float) m;
+            }
+            else
+            {
+                v += gauss() * d * 0.32f;
+                if (v < 0.0f) v = -v;
+                if (v > 1.0f) v = 2.0f - v;
+                v = juce::jlimit (0.0f, 1.0f, v);
+            }
+            br[id] = v;
+        }
+        if (d > 0.45f) br[speciesID (f, s, "seed")] = (float) (1 + rnd.nextInt (9999));
+        br[speciesID (f, s, "on")] = 1.0f;
+        branches[(size_t) si][(size_t) b] = br;
+    }
+}
+
+void BulbulProcessor::auditionBranch (int si, int b)
+{
+    if (branches[(size_t) si][0].empty()) growBranches (si, 0.5f);
+    if (auditioning[(size_t) si] < 0) seedSound[(size_t) si] = speciesSound (si);
+    auditioning[(size_t) si] = juce::jlimit (0, 7, b);
+    applySpeciesSound (branches[(size_t) si][(size_t) auditioning[(size_t) si]]);
+}
+
+void BulbulProcessor::backToSeed (int si)
+{
+    if (auditioning[(size_t) si] >= 0 && ! seedSound[(size_t) si].empty()) applySpeciesSound (seedSound[(size_t) si]);
+    auditioning[(size_t) si] = -1;
+}
+
+void BulbulProcessor::adoptBranch (int si)
+{
+    if (! seedSound[(size_t) si].empty())
+    {
+        auto& l = lineage[(size_t) si];
+        l.push_back (seedSound[(size_t) si]);
+        if (l.size() > 12) l.erase (l.begin());
+    }
+    auditioning[(size_t) si] = -1;
+    seedSound[(size_t) si] = speciesSound (si);
+    growBranches (si, lastLength[(size_t) si] > 0.0f ? lastLength[(size_t) si] : 0.5f);
+}
+
+void BulbulProcessor::goToLineage (int si, int index)
+{
+    auto& l = lineage[(size_t) si];
+    if (! juce::isPositiveAndBelow (index, (int) l.size())) return;
+    const auto snd = l[(size_t) index];
+    l.erase (l.begin() + index, l.end());
+    auditioning[(size_t) si] = -1;
+    applySpeciesSound (snd);
+    seedSound[(size_t) si] = snd;
+    growBranches (si, lastLength[(size_t) si] > 0.0f ? lastLength[(size_t) si] : 0.5f);
+}
+
+void BulbulProcessor::randomSpecies (int si)
+{
+    const int f = si / kSlots, s = si % kSlots;
+    juce::Random rnd ((juce::int64) juce::Time::getHighResolutionTicks());
+    Sound snd = speciesSound (si);
+    if (! seedSound[(size_t) si].empty() && getParam (speciesID (f, s, "on")) > 0.5f)
+    {
+        auto& l = lineage[(size_t) si];
+        l.push_back (speciesSound (si));
+        if (l.size() > 12) l.erase (l.begin());
+    }
+    for (auto& gene : mutableGenes())
+    {
+        if (geneLocked (si, gene)) continue;
+        const auto id = speciesID (f, s, gene);
+        if (gene == "kind") snd[id] = (float) rnd.nextInt (4);
+        else if (gene == "shapes") snd[id] = (float) (1 + rnd.nextInt (63));
+        else snd[id] = rnd.nextFloat();
+    }
+    snd[speciesID (f, s, "seed")] = (float) (1 + rnd.nextInt (9999));
+    snd[speciesID (f, s, "on")] = 1.0f;
+    if (getParam (speciesID (f, s, "count")) < 0.5f) snd[speciesID (f, s, "count")] = 3.0f;
+    auditioning[(size_t) si] = -1;
+    applySpeciesSound (snd);
+    seedSound[(size_t) si] = snd;
+    growBranches (si, lastLength[(size_t) si] > 0.0f ? lastLength[(size_t) si] : 0.5f);
 }
 
 //==============================================================================
@@ -705,6 +984,9 @@ void BulbulProcessor::getStateInformation (juce::MemoryBlock& dest)
             map.appendChild (e, nullptr);
         }
     }
+    juce::StringArray lk;
+    for (auto l : locks) lk.add (juce::String ((int) l));
+    state.setProperty ("geneLocks", lk.joinIntoString (","), nullptr);
     state.removeChild (state.getChildWithName ("MIDIMAP"), nullptr);
     state.appendChild (map, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, dest);
@@ -732,6 +1014,10 @@ void BulbulProcessor::setStateInformation (const void* data, int size)
             cornerNames[(size_t) c] = (*arr)[c]["name"].toString();
             cornerStored[(size_t) c] = (bool) (*arr)[c].getProperty ("stored", true) && ! corners[(size_t) c].empty();
         }
+    {
+        const auto lk = juce::StringArray::fromTokens (state.getProperty ("geneLocks").toString(), ",", "");
+        for (int si = 0; si < kSpecies; ++si) locks[(size_t) si] = si < lk.size() ? (uint32_t) lk[si].getIntValue() : 0u;
+    }
     currentName = state.getProperty ("soundName", currentName).toString();
     currentFactory = (int) state.getProperty ("soundIndex", currentFactory);
 

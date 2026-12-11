@@ -6,6 +6,7 @@
 #include "PluginProcessor.h"
 #include <iostream>
 #include <functional>
+#include <algorithm>
 
 namespace
 {
@@ -97,7 +98,7 @@ void note (juce::MidiBuffer& m, int n, bool on, float vel = 0.8f)
 //==============================================================================
 struct Demo { const char* file; const char* sound; double seconds; std::function<void (BulbulProcessor&, int)> hook; };
 
-int renderDemos (const juce::File& dir)
+int renderDemos (const juce::File& dir, const juce::String& only = {})
 {
     dir.createDirectory();
     const int B = blocksFor (1.0);
@@ -117,7 +118,30 @@ int renderDemos (const juce::File& dir)
         { "13_undertone_bells.wav", "Undertone Bells", 35.0, nullptr },
         { "14_doppler_flock.wav", "Doppler Flock", 35.0, nullptr },
         { "15_kumoi_mist.wav", "Kumoi Mist", 45.0, nullptr },
+        { "20_breathing_marsh.wav", "Breathing Marsh", 60.0, nullptr },
+        { "21_island_dawn_night_to_morning.wav", "Island Dawn", 90.0, nullptr },
+        { "22_cricket_choir_in_d.wav", "Cricket Choir in D", 40.0, nullptr },
+        { "23_frog_pond.wav", "Frog Pond", 45.0, nullptr },
+        { "24_bird_garden.wav", "Bird Garden", 45.0, nullptr },
+        { "25_strange_planet.wav", "Strange Planet", 60.0, nullptr },
+        { "26_wind_chord.wav", "Wind Chord", 40.0, nullptr },
+        { "27_cicada_noon.wav", "Cicada Noon", 40.0, nullptr },
+        { "28_bird_seed_then_three_branches.wav", "Bird Garden", 40.0, [B] (BulbulProcessor& p, int b)
+          {
+              const int si = BulbulProcessor::speciesIndex (bulbul::FBirds, 0);
+              if (b == 0)
+              {
+                  for (auto id : { "brd2_on", "brd3_on" }) p.setParam (id, 0.0f, false);
+                  p.setParam ("brd1_count", 2.0f, false); p.setParam ("brd1_tempo", 0.8f, false); p.setParam ("hour", 8.0f, false);
+                  p.growBranches (si, 0.9f);
+              }
+              if (b == B * 10) p.auditionBranch (si, 1);
+              if (b == B * 20) p.auditionBranch (si, 4);
+              if (b == B * 30) p.auditionBranch (si, 7);
+          } },
     };
+    if (only.isNotEmpty())
+        demos.erase (std::remove_if (demos.begin(), demos.end(), [&only] (const Demo& d) { return ! juce::String (d.file).startsWith (only); }), demos.end());
     for (auto& d : demos)
     {
         auto p = fresh (2);
@@ -136,6 +160,34 @@ int renderDemos (const juce::File& dir)
         check (r.finite && r.peak > 1.0e-3f, juce::String ("demo sounds: ") + d.file);
     }
     return failures;
+}
+
+// Note-ons per MIDI channel (the creatures send on channel + 1 + family)
+std::array<int, 17> notesByChannel (BulbulProcessor& p, double seconds, std::vector<std::pair<int, int>>* notes = nullptr)
+{
+    std::array<int, 17> n {};
+    const int blocks = (int) (seconds * kRate / kBlock);
+    juce::AudioBuffer<float> buf (2, kBlock);
+    for (int b = 0; b < blocks; ++b)
+    {
+        juce::MidiBuffer midi;
+        buf.clear();
+        p.processBlock (buf, midi);
+        for (const auto m : midi)
+            if (m.getMessage().isNoteOn())
+            {
+                ++n[(size_t) m.getMessage().getChannel()];
+                if (notes) notes->push_back ({ m.getMessage().getChannel(), m.getMessage().getNoteNumber() });
+            }
+    }
+    return n;
+}
+
+float correlation (const juce::AudioBuffer<float>& b)
+{
+    double xy = 0, xx = 0, yy = 0;
+    for (int i = 0; i < b.getNumSamples(); ++i) { const double x = b.getSample (0, i), y = b.getSample (1, i); xy += x * y; xx += x * x; yy += y * y; }
+    return (float) (xy / std::sqrt (juce::jmax (1.0e-20, xx * yy)));
 }
 
 int countNoteOns (BulbulProcessor& p, double seconds, std::vector<int>* notes = nullptr)
@@ -158,9 +210,28 @@ int countNoteOns (BulbulProcessor& p, double seconds, std::vector<int>* notes = 
 int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
+    if (argc >= 2 && juce::String (argv[1]) == "--levels")
+    {
+        // each layer of each habitat alone: peak and RMS (for balancing the factory sounds)
+        for (auto name : { "Breathing Marsh", "Island Dawn", "Cricket Choir in D", "Frog Pond", "Bird Garden", "Strange Planet", "Wind Chord", "Cicada Noon" })
+        {
+            juce::String line (name); line << ":";
+            for (int solo = 0; solo <= 4; ++solo)
+            {
+                auto p = fresh (2);
+                p->chooseFactory (p->findFactory (name));
+                setP (*p, "dayFollow", 0.0f);
+                setP (*p, "solo", (float) solo);
+                auto r = render (*p, 30.0, 2);
+                line << "  " << bulbul::soloNames()[solo] << " " << juce::String (r.peak, 2) << "/" << juce::String (juce::Decibels::gainToDecibels ((float) r.rms[0]), 0) << "dB";
+            }
+            std::cout << line << std::endl;
+        }
+        return 0;
+    }
     if (argc >= 3 && juce::String (argv[1]) == "--demos")
     {
-        const int f = renderDemos (juce::File (juce::String (argv[2])));
+        const int f = renderDemos (juce::File (juce::String (argv[2])), argc >= 4 ? juce::String (argv[3]) : juce::String());
         std::cout << (f == 0 ? "DEMOS OK" : "DEMOS FAILED") << std::endl;
         return f == 0 ? 0 : 1;
     }
@@ -309,7 +380,7 @@ int main (int argc, char** argv)
                 if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (prm))
                 {
                     const auto id = rp->getParameterID();
-                    if (id == "out" || id == "padX" || id == "padY") continue;
+                    if (id == "out" || id == "padX" || id == "padY" || id == "solo") continue;
                     rp->setValueNotifyingHost (pass == 0 ? 1.0f : pass == 1 ? 0.0f : (float) ((id.hashCode() & 0xff) / 255.0));
                 }
             auto r = render (*p, 3.0, bulbul::kMaxOut);
@@ -317,7 +388,146 @@ int main (int argc, char** argv)
         }
     }
 
+    std::cout << "Habitats" << std::endl;
+    {
+        using namespace bulbul;
+        auto p = fresh (2);
+        p->chooseFactory (p->findFactory ("Island Dawn"));
+        setP (*p, "dayFollow", 0.0f); setP (*p, "hour", 6.2f);
+        const auto n = notesByChannel (*p, 30.0);
+        check (n[2] > 5 && n[3] > 2 && n[4] > 2, "Island Dawn at 06:12: insects " + juce::String (n[2]) + ", frogs " + juce::String (n[3]) + ", birds " + juce::String (n[4]) + " calls in 30 s");
+        // the hour wakes and sends to sleep
+        auto day = fresh (2);
+        day->chooseFactory (day->findFactory ("Island Dawn"));
+        setP (*day, "dayFollow", 0.0f); setP (*day, "hour", 13.0f);
+        const auto nd = notesByChannel (*day, 30.0);
+        auto night = fresh (2);
+        night->chooseFactory (night->findFactory ("Island Dawn"));
+        setP (*night, "dayFollow", 0.0f); setP (*night, "hour", 1.0f);
+        const auto nn = notesByChannel (*night, 30.0);
+        check (nd[3] < nn[3] / 3 + 1 && nn[4] < nd[4] / 3 + 1, "the hour: frogs at 13:00 " + juce::String (nd[3]) + " vs 01:00 " + juce::String (nn[3])
+                                                                + "; birds at 01:00 " + juce::String (nn[4]) + " vs 13:00 " + juce::String (nd[4]));
+        // temperature
+        auto cold = fresh (2), warm = fresh (2);
+        for (auto* q : { cold.get(), warm.get() })
+        {
+            q->chooseFactory (q->findFactory ("Cricket Choir in D"));
+            setP (*q, "temp", q == cold.get() ? 10.0f : 34.0f);
+        }
+        const int c1 = notesByChannel (*cold, 20.0)[2], c2 = notesByChannel (*warm, 20.0)[2];
+        check (c2 > c1 * 1.6, "temperature: crickets call " + juce::String (c1) + " times at 10 degrees, " + juce::String (c2) + " at 34");
+        // solo and family switches
+        auto s = fresh (2);
+        s->chooseFactory (s->findFactory ("Breathing Marsh"));
+        setP (*s, "solo", (float) SoloAtmosphere); setP (*s, "atmOn", 0.0f);
+        render (*s, 1.0, 2);
+        auto rs = render (*s, 4.0, 2);
+        check (rs.peak < 1.0e-4f, "Solo atmosphere with the atmosphere off: silence (peak " + juce::String (rs.peak, 5) + ")");
+        setP (*s, "solo", (float) SoloInsects);
+        auto ri = render (*s, 6.0, 2);
+        check (ri.peak > 1.0e-3f && ri.finite, "Solo insects: the insects alone (peak " + juce::String (ri.peak, 3) + ")");
+        // Tuned: frogs' and birds' calls land on D Dorian
+        auto t = fresh (2);
+        t->chooseFactory (t->findFactory ("Island Dawn"));
+        setP (*t, "dayFollow", 0.0f); setP (*t, "hour", 6.0f);
+        std::vector<std::pair<int, int>> notes;
+        notesByChannel (*t, 25.0, &notes);
+        int out = 0, total = 0;
+        for (auto [ch, nn2] : notes) if (ch == 3 || ch == 4) { ++total; const int pc = nn2 % 12; if (pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10) ++out; }
+        check (total > 5 && out == 0, "Tuned 100 %: " + juce::String (total) + " frog and bird calls, " + juce::String (out) + " outside D Dorian");
+        // Decorrelate: the two sides of the atmosphere differ
+        juce::AudioBuffer<float> wa, wb;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            auto w = fresh (2);
+            w->chooseFactory (w->findFactory ("Wind Chord"));
+            setP (*w, "decor", pass == 0 ? 1.0f : 0.0f); setP (*w, "placeBy", (float) PlaceVoice); setP (*w, "spread", 0.0f);
+            render (*w, 3.0, 2);
+            render (*w, 6.0, 2, nullptr, pass == 0 ? &wa : &wb);
+        }
+        const float ca = correlation (wa), cb = correlation (wb);
+        check (ca < cb - 0.5f && ca > -0.2f && cb > 0.9f, "Decorrelate: left/right correlation " + juce::String (ca, 2) + " (100 %) vs " + juce::String (cb, 2) + " (0 %)");
+        // Noise bands stay safe at every width, Focus and Breath
+        bool safe = true;
+        for (float nz : { 0.0f, 0.3f, 1.0f })
+            for (float br : { 0.0f, 3.0f })
+            {
+                auto w = fresh (2);
+                w->chooseFactory (w->findFactory ("Wind Chord"));
+                setP (*w, "noise", nz); setP (*w, "breath", br); setP (*w, "focus", br); setP (*w, "density", 4.0f);
+                auto r = render (*w, 3.0, 2);
+                if (! r.finite || r.peak >= 1.0f || r.peak < 1.0e-3f) safe = false;
+            }
+        check (safe, "noise bands: every width, Focus and Breath sound safely");
+        // branches: eight mutations, locked genes never move
+        auto b = fresh (2);
+        b->chooseFactory (b->findFactory ("Bird Garden"));
+        const int si = BulbulProcessor::speciesIndex (FBirds, 0);
+        b->setGeneLocked (si, "size", true);
+        const float size0 = b->getParam ("brd1_size");
+        b->growBranches (si, 1.0f);
+        int differ = 0; bool lockHeld = true;
+        for (int k = 0; k < 8; ++k)
+        {
+            if (b->branches[(size_t) si][(size_t) k] != b->seedSound[(size_t) si]) ++differ;
+            if (std::abs (b->branches[(size_t) si][(size_t) k]["brd1_size"] - size0) > 1.0e-6f) lockHeld = false;
+        }
+        b->auditionBranch (si, 7);
+        const bool heard = std::abs (b->getParam ("brd1_tempo") - b->seedSound[(size_t) si]["brd1_tempo"]) > 1.0e-6f
+                         || (int) b->getParam ("brd1_seed") != (int) b->seedSound[(size_t) si]["brd1_seed"];
+        b->backToSeed (si);
+        const bool back = std::abs (b->getParam ("brd1_tempo") - b->seedSound[(size_t) si]["brd1_tempo"]) < 1.0e-4f;
+        check (differ == 8 && lockHeld && heard && back, "branches: " + juce::String (differ) + " of 8 differ from the seed, locked Size held, audition and back to the seed work");
+        check (latinName (FBirds, 2201) == latinName (FBirds, 2201) && latinName (FBirds, 2201) != latinName (FBirds, 2202),
+               "names: " + latinName (FBirds, 2201) + ", " + latinName (FInsects, 31) + ", " + latinName (FFrogs, 404));
+        // determinism with creatures
+        juce::AudioBuffer<float> d1, d2;
+        for (auto* o : { &d1, &d2 })
+        {
+            auto q = fresh (2);
+            q->chooseFactory (q->findFactory ("Island Dawn"));
+            render (*q, 5.0, 2, nullptr, o);
+        }
+        float diff = 0.0f;
+        for (int c = 0; c < 2; ++c) for (int i = 0; i < d1.getNumSamples(); ++i) diff = juce::jmax (diff, std::abs (d1.getSample (c, i) - d2.getSample (c, i)));
+        check (diff < 1.0e-6f, "creatures: same settings and seed give the same sound (max diff " + juce::String (diff) + ")");
+    }
+
     std::cout << "CPU (one core, 48 kHz)" << std::endl;
+    for (int out : { 0, 11, bulbul::kStemsChoice })
+    {
+        // the worst case: every species present with 8 individuals, quick and complex, and a noisy atmosphere of 16 voices
+        auto p = fresh (bulbul::kMaxOut);
+        p->chooseFactory (p->findFactory ("Island Dawn"));
+        setP (*p, "dayFollow", 0.0f); setP (*p, "hour", 6.0f);
+        for (int si = 0; si < bulbul::kSpecies; ++si)
+        {
+            const int f = si / bulbul::kSlots, sl = si % bulbul::kSlots;
+            setP (*p, bulbul::speciesID (f, sl, "on"), 1.0f); setP (*p, bulbul::speciesID (f, sl, "count"), 8.0f);
+            setP (*p, bulbul::speciesID (f, sl, "tempo"), 1.0f); setP (*p, bulbul::speciesID (f, sl, "complex"), 1.0f);
+            setP (*p, bulbul::speciesID (f, sl, "kind"), (float) (si % 4));
+        }
+        setP (*p, "partials", 128); setP (*p, "voices", 16); setP (*p, "density", 20.0f); setP (*p, "release", 10.0f); setP (*p, "noise", 0.6f);
+        setP (*p, "output", (float) out);
+        render (*p, 2.0, bulbul::kMaxOut);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        auto r = render (*p, 5.0, bulbul::kMaxOut);
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::cout << "  72 creatures + 16 noisy voices, " << bulbul::outputNames()[out] << ": " << juce::String (ms / 50.0, 1) << " %  (peak " << juce::String (r.peak, 2) << ")" << std::endl;
+        check (r.finite && r.peak < 1.0f, "worst case stays safe");
+    }
+    for (auto [name, out] : { std::pair<const char*, int> { "Island Dawn", 0 }, { "Breathing Marsh", 11 } })
+    {
+        auto p = fresh (bulbul::kMaxOut);
+        p->chooseFactory (p->findFactory (name));
+        setP (*p, "output", (float) out);
+        render (*p, 2.0, bulbul::kMaxOut);
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        render (*p, 5.0, bulbul::kMaxOut);
+        const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+        std::cout << "  " << name << ", " << bulbul::outputNames()[out] << ": " << juce::String (ms / 50.0, 1) << " %" << std::endl;
+    }
+    std::cout << "CPU, v0.2 sounds" << std::endl;
     for (auto [name, out] : { std::pair<const char*, int> { "Swell of Insects", 0 }, { "Spectral Vortex", 11 }, { "Swell of Insects", bulbul::kStemsChoice } })
     {
         auto p = fresh (bulbul::kMaxOut);

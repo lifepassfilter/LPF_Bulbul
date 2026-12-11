@@ -15,6 +15,7 @@
 #include <vector>
 #include "Spatial.h"
 #include "Scales.h"
+#include "Species.h"
 
 namespace bulbul
 {
@@ -119,6 +120,8 @@ struct Glide
     float partials = 24, tilt = -6, stretch = 0, oddEven = 0, air = 0, tune = 0, shimmer = 0, vary = 0.3f;
     float mirror = 0, pivot = 800, fold = 20000, shuffle = 0, crush = 0, life = 0, lifeRate = 4;
     float spread = 0.8f, swarm = 0, orbit = 0, roomSize = 12, doppler = 0, scatter = 0;
+    float noise = 0, focus = 0, breath = 0, decor = 0.8f;                     // atmosphere: partials as noise bands
+    float famLevel[kFamilies] {}, famTuned[kFamilies] {}, famStrange[kFamilies] {}, atmLevel = 0, temp = 22;
     float lfoRate[kLfos] {}, lfoDepth[kLfos] {};
 };
 
@@ -133,6 +136,11 @@ struct Params
     bool orbitByPitch = false, dopplerWild = false, frontCentre = false, useCentre = true, lfe = false;
     bool lfoOn[kLfos] {};
     int  lfoShape[kLfos] {}, lfoDest[kLfos] {};
+    // habitat
+    std::array<SpeciesP, kSpecies> sp {};
+    bool famOn[kFamilies] { true, true, true }, atmOn = true, dayFollow = false;
+    int  solo = SoloNone;
+    float hour = 5.5f, dayMinutes = 8.0f;
     // host
     double bpm = 120.0, ppq = 0.0;
     bool playing = true, hasHostClock = false;
@@ -156,6 +164,10 @@ public:
         for (auto& v : viewVoice) v.store (-1);
         for (auto& v : viewLfo) v.store (0.0f);
         for (auto& e : log) { e.t0.store (-1.0f); e.t1.store (-1.0f); e.hz.store (0.0f); e.reg.store (0.0f); e.partials.store (0); e.voice.store (0); }
+        for (auto& v : viewIndAz) v.store (0.0f);
+        for (auto& v : viewIndEl) v.store (0.0f);
+        for (auto& v : viewIndDist) v.store (1.0f);
+        resetCreatures();
     }
 
     void prepare (double sampleRate, int)
@@ -165,6 +177,7 @@ public:
         for (auto& pt : parts) { pt.amp = pt.dAmp = 0.0f; pt.inc = pt.dInc = 0.0f; for (auto& g : pt.g) g = 0.0f; for (auto& g : pt.dg) g = 0.0f; pt.placed = false; }
         snapNext = true;
         tickCounter = 0;
+        resetCreatures();
         wasRunning = false;
         time = 0.0;
         reseed (lastSeed);
@@ -266,6 +279,7 @@ private:
         float g[kMaxOut] {}, dg[kMaxOut] {};
         float noise = 0, noiseA = 0.01f, air = 0;
         uint32_t nrng = 1;
+        float bwA = 0, I1 = 0, Q1 = 0, I2 = 0, Q2 = 0;                       // noise band: 0 = a pure sine
         Rng rng;
         float shGate = 1, shT = 0; bool shOn = true;
         float dop = 1, prevDist = -1, vr = 0, bandSm = 0;
@@ -500,6 +514,21 @@ private:
         const float pitchE   = mod[DPitch] * 12.0f + bend;
         orbitAngle = std::fmod (orbitAngle + orbitE * dt, 360.0f);
 
+        // the atmosphere layer: level, solo, noise bands and how each channel hears them
+        {
+            const bool heard = p.atmOn && (p.solo == SoloNone || p.solo == SoloAtmosphere);
+            const float target = heard ? (cur.atmLevel <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (cur.atmLevel)) : 0.0f;
+            atmGain += (target - atmGain) * (1.0f - std::exp (-dt / 0.08f));
+            for (int c = 0; c < kMaxOut; ++c)
+            {
+                // spread over a quarter turn (van der Corput order): left and right 90 degrees apart, so never out of phase
+                float v = 0.0f, bit = 0.5f;
+                for (int n = c; n > 0; n >>= 1, bit *= 0.5f) if (n & 1) v += bit;
+                const float th = cur.decor * v * 2.0f * juce::MathConstants<float>::halfPi;
+                decCos[(size_t) c] = std::cos (th); decSin[(size_t) c] = std::sin (th);
+            }
+        }
+
         // a new number of voices: the blocks of partials are laid out again
         if (juce::jlimit (1, kMaxVoices, p.voices) + 1 != lastBlocks)
         {
@@ -678,7 +707,24 @@ private:
                     const float delay = std::abs (staggerE) * (v.A + 0.4f) * 1.5f * order;
                     a *= juce::jlimit (0.0f, 1.0f, (v.age - delay) / juce::jmax (0.05f, v.A * 0.5f + 0.05f));
                 }
-                a *= v.env * v.vel;
+                a *= v.env * v.vel * atmGain;
+
+                // noise band: Noise sets how wide it gets, Focus narrows it during the note, Breath opens and closes it
+                if (cur.noise > 0.001f)
+                {
+                    float w = 1.0f;
+                    if (cur.focus > 0.05f) w *= std::exp (-v.age / cur.focus);
+                    if (cur.breath > 0.05f)
+                    {
+                        const float delay = cur.breath * 0.25f * (float) k / (float) juce::jmax (1, nv);
+                        w *= 0.5f + 0.5f * std::cos (6.2831853f * (v.age - delay) / cur.breath);
+                    }
+                    const float bMax = f * (0.004f + 0.26f * cur.noise * cur.noise);
+                    const float bMin = 0.5f + f * 0.0004f;
+                    const float bw = bMin + (juce::jmax (bMin, bMax) - bMin) * w;
+                    pt.bwA = 1.0f - std::exp (-juce::MathConstants<float>::pi * bw / (float) sr);
+                }
+                else pt.bwA = 0.0f;
 
                 move (pt, p, f, k, nv, vi, blocks, spreadE, swarmE, 0.0f, dt);
                 f *= pt.dop;
@@ -691,6 +737,8 @@ private:
         }
         viewActive.store (sounding);
         viewVoices.store (active);
+
+        creaturesTick (p, dt, pos);
 
         if (++publishCount < 8) return;
         publishCount = 0;
@@ -929,8 +977,21 @@ private:
 
         // gains for every output channel
         float tg[kMaxOut] {};
-        const float r = std::sqrt (pt.x * pt.x + pt.y * pt.y + pt.z * pt.z);
-        const int band = juce::jlimit (0, kFlocks - 1, (int) pt.bandSm);
+        gainsAt (pt.x, pt.y, pt.z, juce::jlimit (0, kFlocks - 1, (int) pt.bandSm), p, tg);
+        if (! pt.placed)
+        {
+            for (int c = 0; c < kMaxOut; ++c) { pt.g[c] = tg[c]; pt.dg[c] = 0.0f; }
+            pt.placed = true;
+        }
+        else
+            for (int c = 0; c < kMaxOut; ++c) pt.dg[c] = (tg[c] - pt.g[c]) / (float) kControl;
+    }
+
+    // Gains for every output channel, for a source at x, y, z (y ahead, x right, z up; 1 = the speakers)
+    void gainsAt (float x, float y, float z, int band, const Params& p, float* tg) const
+    {
+        for (int c = 0; c < kMaxOut; ++c) tg[c] = 0.0f;
+        const float r = std::sqrt (x * x + y * y + z * z);
         if (p.output == kPerChannelChoice)
         {
             if (band < nOut) tg[band] = 1.0f;
@@ -938,8 +999,8 @@ private:
         else
         {
             Spatial::Place pl;
-            pl.az = juce::radiansToDegrees (std::atan2 (pt.x, pt.y));
-            pl.el = juce::radiansToDegrees (std::atan2 (pt.z, std::sqrt (pt.x * pt.x + pt.y * pt.y)));
+            pl.az = juce::radiansToDegrees (std::atan2 (x, y));
+            pl.el = juce::radiansToDegrees (std::atan2 (z, std::sqrt (x * x + y * y)));
             pl.dist = juce::jlimit (0.0f, 1.0f, r * 1.4f);
             pl.ambiDist = pl.dist;
             float gl[Spatial::maxChannels], gr[Spatial::maxChannels];
@@ -953,22 +1014,16 @@ private:
                 if (cr < nOut) { tg[cl] = tg[0]; tg[cr] = tg[1]; }
             }
         }
-        if (! pt.placed)
-        {
-            for (int c = 0; c < kMaxOut; ++c) { pt.g[c] = tg[c]; pt.dg[c] = 0.0f; }
-            pt.placed = true;
-        }
-        else
-            for (int c = 0; c < kMaxOut; ++c) pt.dg[c] = (tg[c] - pt.g[c]) / (float) kControl;
     }
 
     //--------------------------------------------------------------------------
     void render (juce::AudioBuffer<float>& io, int start, int len)
     {
-        float tmp[kControl];
+        float tmp[kControl], tmp2[kControl];
         float* out[kMaxOut] {};
         for (int c = 0; c < nOut; ++c) out[c] = io.getWritePointer (c, start);
         const float* tab = sine.data();
+        const bool decorOn = cur.decor > 0.01f && nOut > 1;
         for (auto& pt : parts)
         {
             if (pt.amp <= 1.0e-7f && pt.dAmp <= 0.0f)
@@ -983,6 +1038,47 @@ private:
             float inc = pt.inc, amp = pt.amp;
             const float dInc = pt.dInc, dAmp = pt.dAmp;
             const float air = pt.air;
+            if (pt.bwA > 0.0f)
+            {
+                // a narrow band of noise around the partial: two independent bands, so channels can differ
+                float i1 = pt.I1, q1 = pt.Q1, i2 = pt.I2, q2 = pt.Q2; uint32_t r = pt.nrng;
+                const float a = pt.bwA, kk = std::sqrt (juce::jmax (0.0f, 2.0f * a - a * a)) * 1.7320508f;
+                const bool two = decorOn;
+                for (int s = 0; s < len; ++s)
+                {
+                    const uint32_t idx = ph >> 20; const float fr = (float) (ph & 0xfffffu) * (1.0f / 1048576.0f);
+                    const float sn = tab[idx] + (tab[idx + 1] - tab[idx]) * fr;
+                    const uint32_t pc = ph + 0x40000000u;
+                    const uint32_t ic = pc >> 20; const float fc = (float) (pc & 0xfffffu) * (1.0f / 1048576.0f);
+                    const float cs = tab[ic] + (tab[ic + 1] - tab[ic]) * fc;
+                    r ^= r << 13; r ^= r >> 17; r ^= r << 5; i1 += -a * i1 + kk * ((float) (int32_t) r * (1.0f / 2147483648.0f));
+                    r ^= r << 13; r ^= r >> 17; r ^= r << 5; q1 += -a * q1 + kk * ((float) (int32_t) r * (1.0f / 2147483648.0f));
+                    tmp[s] = (i1 * cs + q1 * sn) * 0.7071f * amp;
+                    if (two)
+                    {
+                        r ^= r << 13; r ^= r >> 17; r ^= r << 5; i2 += -a * i2 + kk * ((float) (int32_t) r * (1.0f / 2147483648.0f));
+                        r ^= r << 13; r ^= r >> 17; r ^= r << 5; q2 += -a * q2 + kk * ((float) (int32_t) r * (1.0f / 2147483648.0f));
+                        tmp2[s] = (i2 * cs + q2 * sn) * 0.7071f * amp;
+                    }
+                    ph += (uint32_t) (int64_t) inc; inc += dInc; amp += dAmp;
+                }
+                pt.I1 = i1; pt.Q1 = q1; pt.I2 = i2; pt.Q2 = q2; pt.nrng = r;
+                pt.phase = ph; pt.inc = inc; pt.amp = juce::jmax (0.0f, amp);
+                for (int c = 0; c < nOut; ++c)
+                {
+                    float g = pt.g[c]; const float dg = pt.dg[c];
+                    if (std::abs (g) < 1.0e-6f && std::abs (dg) < 1.0e-8f) continue;
+                    float* o = out[c];
+                    if (two)
+                    {
+                        const float ca = decCos[(size_t) c], sb = decSin[(size_t) c];
+                        for (int s = 0; s < len; ++s) { o[s] += (tmp[s] * ca + tmp2[s] * sb) * g; g += dg; }
+                    }
+                    else for (int s = 0; s < len; ++s) { o[s] += tmp[s] * g; g += dg; }
+                    pt.g[c] = g;
+                }
+                continue;
+            }
             if (air > 0.0005f)
             {
                 float nz = pt.noise; uint32_t r = pt.nrng; const float na = pt.noiseA;
@@ -1017,6 +1113,7 @@ private:
                 pt.g[c] = g;
             }
         }
+        creaturesRender (out, len);
     }
 
     //--------------------------------------------------------------------------
@@ -1057,6 +1154,10 @@ private:
     uint32_t voiceClock = 0;
     float orbitAngle = 0.0f, lifePhase = 0.0f, bend = 0.0f, modWheel = 0.0f;
     float lfeZ1 = 0.0f, lfeZ2 = 0.0f, limGain = 1.0f, peakOut = 0.0f;
+    float atmGain = 1.0f;
+    std::array<float, kMaxOut> decCos {}, decSin {};
+
+   #include "Creatures.inc"
 };
 
 } // namespace bulbul

@@ -93,6 +93,29 @@ public:
     juce::String midiLearnInfo (const juce::String& paramID) const;
     bool isLearning (const juce::String& paramID) const;
 
+    // The bestiary: species tools (message thread)
+    static int speciesIndex (int family, int slot) { return family * bulbul::kSlots + slot; }
+    juce::String speciesName (int si) const;                    // "Mugraornis muruaris"
+    juce::String speciesSummary (int si) const;                 // one plain sentence
+    Sound speciesSound (int si) const;                          // its genes, as parameter ID -> value
+    void  applySpeciesSound (const Sound&);
+    void  growBranches (int si, float length);                  // eight mutations around the seed
+    void  auditionBranch (int si, int branch);                  // hear a branch (the seed is kept)
+    void  backToSeed (int si);
+    void  adoptBranch (int si);                                 // the branch becomes the new seed
+    void  randomSpecies (int si);                               // a brand new species in this slot
+    void  goToLineage (int si, int index);
+    bool  geneLocked (int si, const juce::String& gene) const;
+    void  setGeneLocked (int si, const juce::String& gene, bool locked);
+    std::array<std::array<Sound, 8>, bulbul::kSpecies> branches;
+    std::array<Sound, bulbul::kSpecies> seedSound;
+    std::array<int, bulbul::kSpecies> auditioning {};
+    std::array<std::vector<Sound>, bulbul::kSpecies> lineage;
+    std::array<uint32_t, bulbul::kSpecies> locks {};
+    juce::String branchName (int si, int branch) const;
+    float branchLength (int si, int branch) const;
+    std::array<float, bulbul::kSpecies> lastLength {};
+
     juce::AudioProcessorValueTreeState apvts;
     bulbul::Engine engine;
     bulbul::Library library;
@@ -110,6 +133,8 @@ private:
     juce::StringArray soundIDs;
     bulbul::Params params;
     std::vector<std::pair<juce::String, std::atomic<float>*>> raw;
+    std::array<std::array<std::atomic<float>*, 4>, bulbul::kFamilies> famRaw {};
+    std::array<std::array<std::atomic<float>*, 16>, bulbul::kSpecies> spRaw {};
 
     std::vector<Sound> previousSound;
     std::vector<juce::String> previousName;

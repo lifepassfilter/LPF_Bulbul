@@ -1,6 +1,7 @@
-// Bulbul (Life Pass Filter) — factory sounds, by family: from slow ambient to dense choruses.
+// Bulbul (Life Pass Filter) — factory sounds, by family: from habitats to slow ambient and dense choruses.
 #pragma once
 
+#include <algorithm>
 #include "Library.h"
 #include "BulbulEngine.h"
 
@@ -127,6 +128,91 @@ inline std::vector<FactoryBank> buildFactory (const Sound& base)
     add ("Space", "Spectral Vortex",     { { "clock", ClockFree }, { "density", 0.25f }, { "scale", scaleIdx ("Hungarian minor") }, { "partials", 40 },
                                            { "tilt", -5 }, { "orbit", 45 }, { "orbitByPitch", 1 }, { "doppler", 0.4f }, { "attack", 2.0f }, { "hold", 4.0f },
                                            { "release", 12.0f }, { "voices", 4 }, { "low", 40 }, { "high", 76 }, { "placeBy", PlaceBands }, { "spread", 1 } });
+    // Habitats: a breathing atmosphere and invented creatures (insects, frogs, birds)
+    add ("Habitats", "Breathing Marsh",  { { "clock", ClockFree }, { "density", 0.13f }, { "root", noteIdx ("D") }, { "scale", scaleIdx ("Dorian") },
+                                           { "partials", 12 }, { "tilt", -5 }, { "noise", 0.45f }, { "breath", 10.0f }, { "decor", 1.0f },
+                                           { "attack", 6.0f }, { "decay", 4.0f }, { "sustain", 0.85f }, { "hold", 16.0f }, { "release", 18.0f }, { "voices", 6 },
+                                           { "stealFade", 8.0f }, { "low", 40 }, { "high", 69 }, { "atmLevel", -8.0f },
+                                           { "hour", 1.5f }, { "temp", 21.0f }, { "insTuned", 0.7f }, { "frgTuned", 0.7f },
+                                           { "ins1_on", 1 }, { "ins1_seed", 211 }, { "ins1_kind", 0 }, { "ins1_size", 0.25f }, { "ins1_tempo", 0.6f }, { "ins1_purity", 0.85f },
+                                           { "ins1_complex", 0.35f }, { "ins1_g1", 0.45f }, { "ins1_count", 4 }, { "ins1_social", SocialSync }, { "ins1_dist", 0.45f },
+                                           { "ins2_on", 1 }, { "ins2_seed", 77 }, { "ins2_kind", 1 }, { "ins2_size", 0.55f }, { "ins2_tempo", 0.35f }, { "ins2_purity", 0.6f },
+                                           { "ins2_complex", 0.3f }, { "ins2_g1", 0.25f }, { "ins2_count", 2 }, { "ins2_dist", 0.7f }, { "ins2_level", -4.0f },
+                                           { "frg1_on", 1 }, { "frg1_seed", 640 }, { "frg1_kind", 0 }, { "frg1_size", 0.55f }, { "frg1_tempo", 0.45f }, { "frg1_purity", 0.75f },
+                                           { "frg1_complex", 0.4f }, { "frg1_g1", 0.45f }, { "frg1_g2", 0.5f }, { "frg1_count", 3 }, { "frg1_social", SocialAlternate },
+                                           { "frg2_on", 1 }, { "frg2_seed", 913 }, { "frg2_kind", 1 }, { "frg2_size", 0.55f }, { "frg2_tempo", 0.5f }, { "frg2_purity", 0.95f },
+                                           { "frg2_complex", 0.3f }, { "frg2_count", 2 }, { "frg2_dist", 0.6f } });
+    add ("Habitats", "Island Dawn",      { { "clock", ClockFree }, { "density", 0.1f }, { "root", noteIdx ("D") }, { "scale", scaleIdx ("Dorian") },
+                                           { "partials", 12 }, { "tilt", -5 }, { "noise", 0.4f }, { "breath", 9.0f }, { "decor", 1.0f },
+                                           { "attack", 6.0f }, { "sustain", 0.85f }, { "hold", 14.0f }, { "release", 16.0f }, { "voices", 5 }, { "stealFade", 8.0f },
+                                           { "low", 40 }, { "high", 69 }, { "atmLevel", -9.0f },
+                                           { "hour", 4.3f }, { "dayFollow", 1 }, { "dayLength", 6.0f }, { "temp", 24.0f },
+                                           { "insTuned", 1 }, { "frgTuned", 1 }, { "brdTuned", 1 },
+                                           { "ins1_on", 1 }, { "ins1_seed", 512 }, { "ins1_kind", 0 }, { "ins1_size", 0.2f }, { "ins1_tempo", 0.6f }, { "ins1_purity", 0.8f },
+                                           { "ins1_complex", 0.45f }, { "ins1_count", 3 }, { "ins1_social", SocialSync },
+                                           { "ins2_on", 1 }, { "ins2_seed", 4404 }, { "ins2_kind", 2 }, { "ins2_size", 0.1f }, { "ins2_tempo", 0.4f }, { "ins2_purity", 0.5f },
+                                           { "ins2_complex", 0.5f }, { "ins2_g1", 0.6f }, { "ins2_count", 2 }, { "ins2_social", SocialAlternate }, { "ins2_level", -6.0f },
+                                           { "frg1_on", 1 }, { "frg1_seed", 1203 }, { "frg1_kind", 0 }, { "frg1_size", 0.6f }, { "frg1_complex", 0.35f }, { "frg1_count", 3 },
+                                           { "frg1_social", SocialAlternate },
+                                           { "frg2_on", 1 }, { "frg2_seed", 88 }, { "frg2_kind", 2 }, { "frg2_size", 0.3f }, { "frg2_g1", 0.7f }, { "frg2_count", 2 },
+                                           { "brd1_on", 1 }, { "brd1_seed", 3021 }, { "brd1_kind", 0 }, { "brd1_size", 0.45f }, { "brd1_tempo", 0.55f }, { "brd1_purity", 0.85f },
+                                           { "brd1_complex", 0.6f }, { "brd1_g1", 0.45f }, { "brd1_g2", 0.5f }, { "brd1_count", 1 }, { "brd1_shapes", 0b011110 },
+                                           { "brd2_on", 1 }, { "brd2_seed", 1777 }, { "brd2_kind", 2 }, { "brd2_size", 0.35f }, { "brd2_tempo", 0.7f }, { "brd2_purity", 0.75f },
+                                           { "brd2_complex", 0.7f }, { "brd2_count", 2 }, { "brd2_social", SocialAlternate }, { "brd2_shapes", 0b110011 },
+                                           { "brd3_on", 1 }, { "brd3_seed", 61 }, { "brd3_kind", 1 }, { "brd3_size", 0.7f }, { "brd3_tempo", 0.45f }, { "brd3_purity", 0.9f },
+                                           { "brd3_complex", 0.3f }, { "brd3_count", 2 }, { "brd3_dist", 0.8f }, { "brd3_shapes", 0b001001 } });
+    add ("Habitats", "Cricket Choir in D", { { "clock", ClockFree }, { "density", 0.08f }, { "root", noteIdx ("D") }, { "scale", scaleIdx ("Major pentatonic") },
+                                           { "partials", 8 }, { "tilt", -8 }, { "noise", 0.15f }, { "focus", 4.0f }, { "attack", 4.0f }, { "sustain", 0.8f },
+                                           { "hold", 10.0f }, { "release", 12.0f }, { "voices", 4 }, { "low", 50 }, { "high", 74 }, { "atmLevel", -10.0f },
+                                           { "hour", 23.0f }, { "temp", 26.0f }, { "insTuned", 1 },
+                                           { "ins1_on", 1 }, { "ins1_seed", 31 }, { "ins1_kind", 0 }, { "ins1_size", 0.3f }, { "ins1_tempo", 0.65f }, { "ins1_purity", 0.9f },
+                                           { "ins1_complex", 0.3f }, { "ins1_count", 5 }, { "ins1_social", SocialSync },
+                                           { "ins2_on", 1 }, { "ins2_seed", 32 }, { "ins2_kind", 0 }, { "ins2_size", 0.45f }, { "ins2_tempo", 0.5f }, { "ins2_purity", 0.85f },
+                                           { "ins2_complex", 0.5f }, { "ins2_count", 4 }, { "ins2_social", SocialAlternate },
+                                           { "ins3_on", 1 }, { "ins3_seed", 33 }, { "ins3_kind", 1 }, { "ins3_size", 0.6f }, { "ins3_tempo", 0.3f }, { "ins3_purity", 0.7f },
+                                           { "ins3_complex", 0.25f }, { "ins3_count", 2 }, { "ins3_dist", 0.8f } });
+    add ("Habitats", "Frog Pond",        { { "clock", ClockFree }, { "density", 0.06f }, { "root", noteIdx ("G") }, { "scale", scaleIdx ("Aeolian (minor)") },
+                                           { "partials", 10 }, { "tilt", -7 }, { "noise", 0.3f }, { "breath", 12.0f }, { "attack", 5.0f }, { "sustain", 0.8f },
+                                           { "hold", 12.0f }, { "release", 14.0f }, { "voices", 4 }, { "low", 36 }, { "high", 62 }, { "atmLevel", -8.0f },
+                                           { "hour", 22.0f }, { "temp", 19.0f }, { "frgTuned", 0.5f },
+                                           { "frg1_on", 1 }, { "frg1_seed", 404 }, { "frg1_kind", 0 }, { "frg1_size", 0.75f }, { "frg1_complex", 0.5f }, { "frg1_g1", 0.25f },
+                                           { "frg1_g2", 0.35f }, { "frg1_count", 3 }, { "frg1_social", SocialAlternate },
+                                           { "frg2_on", 1 }, { "frg2_seed", 405 }, { "frg2_kind", 2 }, { "frg2_size", 0.35f }, { "frg2_complex", 0.6f }, { "frg2_g1", 0.7f },
+                                           { "frg2_count", 3 }, { "frg2_social", SocialAlternate },
+                                           { "frg3_on", 1 }, { "frg3_seed", 406 }, { "frg3_kind", 1 }, { "frg3_size", 0.5f }, { "frg3_tempo", 0.6f }, { "frg3_count", 3 },
+                                           { "frg3_dist", 0.7f } });
+    add ("Habitats", "Bird Garden",      { { "clock", ClockFree }, { "density", 0.1f }, { "root", noteIdx ("A") }, { "scale", scaleIdx ("Lydian") },
+                                           { "partials", 10 }, { "tilt", -6 }, { "noise", 0.25f }, { "focus", 3.0f }, { "attack", 3.0f }, { "sustain", 0.8f },
+                                           { "hold", 8.0f }, { "release", 10.0f }, { "voices", 4 }, { "low", 45 }, { "high", 72 }, { "atmLevel", -9.0f },
+                                           { "hour", 6.5f }, { "temp", 18.0f }, { "brdTuned", 0.8f },
+                                           { "brd1_on", 1 }, { "brd1_seed", 2201 }, { "brd1_kind", 0 }, { "brd1_size", 0.5f }, { "brd1_tempo", 0.6f }, { "brd1_complex", 0.65f },
+                                           { "brd1_count", 2 }, { "brd1_social", SocialAlternate },
+                                           { "brd2_on", 1 }, { "brd2_seed", 2202 }, { "brd2_kind", 2 }, { "brd2_size", 0.3f }, { "brd2_tempo", 0.75f }, { "brd2_complex", 0.8f },
+                                           { "brd2_count", 2 }, { "brd2_shapes", 0b110110 },
+                                           { "brd3_on", 1 }, { "brd3_seed", 2203 }, { "brd3_kind", 3 }, { "brd3_size", 0.65f }, { "brd3_tempo", 0.5f }, { "brd3_count", 3 },
+                                           { "brd3_dist", 0.75f }, { "brd3_shapes", 0b000110 } });
+    add ("Habitats", "Strange Planet",   { { "clock", ClockFree }, { "density", 0.09f }, { "root", noteIdx ("C#") }, { "scale", scaleIdx ("Hirajoshi") },
+                                           { "partials", 14 }, { "tilt", -4 }, { "noise", 0.6f }, { "breath", 14.0f }, { "focus", 6.0f }, { "decor", 1.0f },
+                                           { "attack", 7.0f }, { "sustain", 0.85f }, { "hold", 18.0f }, { "release", 20.0f }, { "voices", 6 }, { "low", 33 }, { "high", 64 },
+                                           { "atmLevel", -9.0f }, { "insLevel", 4.0f }, { "hour", 5.0f }, { "temp", 14.0f }, { "insStrange", 0.7f }, { "frgStrange", 0.6f }, { "brdStrange", 0.75f },
+                                           { "insTuned", 0.8f }, { "frgTuned", 0.8f }, { "brdTuned", 0.9f },
+                                           { "ins1_on", 1 }, { "ins1_seed", 7001 }, { "ins1_kind", 1 }, { "ins1_count", 3 }, { "ins1_social", SocialSync },
+                                           { "frg1_on", 1 }, { "frg1_seed", 7002 }, { "frg1_kind", 3 }, { "frg1_count", 2 }, { "frg1_social", SocialAlternate },
+                                           { "brd1_on", 1 }, { "brd1_seed", 7003 }, { "brd1_kind", 0 }, { "brd1_complex", 0.7f }, { "brd1_count", 2 } });
+    add ("Habitats", "Wind Chord",       { { "clock", ClockFree }, { "density", 0.25f }, { "root", noteIdx ("E") }, { "scale", scaleIdx ("Aeolian (minor)") },
+                                           { "partials", 12 }, { "tilt", -3.5f }, { "noise", 0.75f }, { "decor", 1.0f }, { "attack", 2.0f }, { "decay", 2.0f },
+                                           { "sustain", 0.85f }, { "hold", 7.0f }, { "release", 7.0f }, { "voices", 8 }, { "low", 45 }, { "high", 74 },
+                                           { "l1_on", 1 }, { "l1_dest", DTilt }, { "l1_shape", LSmooth }, { "l1_rate", 0.2f }, { "l1_depth", 0.35f } });
+    add ("Habitats", "Cicada Noon",      { { "clock", ClockFree }, { "density", 0.05f }, { "root", noteIdx ("F") }, { "scale", scaleIdx ("Major pentatonic") },
+                                           { "partials", 8 }, { "noise", 0.5f }, { "breath", 8.0f }, { "attack", 4.0f }, { "sustain", 0.8f }, { "hold", 10.0f },
+                                           { "release", 10.0f }, { "voices", 3 }, { "low", 48 }, { "high", 72 }, { "atmLevel", -12.0f },
+                                           { "hour", 13.0f }, { "temp", 34.0f }, { "insLevel", 4.0f }, { "insTuned", 0.4f }, { "brdTuned", 0.6f },
+                                           { "ins1_on", 1 }, { "ins1_seed", 909 }, { "ins1_kind", 2 }, { "ins1_size", 0.1f }, { "ins1_purity", 0.4f }, { "ins1_g1", 0.7f },
+                                           { "ins1_count", 3 }, { "ins1_social", SocialAlternate },
+                                           { "ins2_on", 1 }, { "ins2_seed", 910 }, { "ins2_kind", 2 }, { "ins2_size", 0.25f }, { "ins2_purity", 0.55f }, { "ins2_g1", 0.35f },
+                                           { "ins2_complex", 0.7f }, { "ins2_count", 2 }, { "ins2_dist", 0.8f },
+                                           { "brd1_on", 1 }, { "brd1_seed", 911 }, { "brd1_kind", 3 }, { "brd1_count", 2 }, { "brd1_dist", 0.8f } });
+    std::stable_partition (banks.begin(), banks.end(), [] (const FactoryBank& b) { return b.name == "Habitats"; });   // habitats first
     return banks;
 }
 
